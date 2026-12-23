@@ -99,6 +99,16 @@ PROVIDERS = {
     },
 }
 
+# Offered in the drop-down next to the models Ollama already has. Names and download sizes: ollama.com/library, Dec 2026.
+OLLAMA_SUGGESTED = [
+    {"name": "llama3.2:3b", "gb": 2.0, "hint": "Light"},
+    {"name": "qwen3.5:4b", "gb": 3.3, "hint": "Balanced"},
+    {"name": "gemma4:e4b", "gb": 6.6, "hint": "Better"},
+    {"name": "gpt-oss:20b", "gb": 14.0, "hint": "Strongest"},
+]
+
+TEST_SECONDS = 300.0        # a test run looks at this much of the video
+
 PLACEHOLDER = "Enter your API"
 
 

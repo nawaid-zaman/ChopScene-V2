@@ -131,7 +131,7 @@ textarea.inp.note{font-size:13px;line-height:1.45;min-height:58px}
 .tg.on .sw{background:var(--acc);border-color:var(--acc)}.tg.on .sw::after{left:18px;background:#1b1205}
 select,.inp{width:100%;height:40px;background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:0 12px;outline:none;transition:.15s;color:var(--text)}
 select:focus,.inp:focus{border-color:var(--acc)}
-select option{background:#16161a}
+select option,select optgroup{background:#16161a}
 textarea.inp{height:auto;padding:10px 12px;resize:vertical}
 .go{display:flex;align-items:center;gap:18px;margin-top:34px}
 .go .btn{height:50px;padding:0 30px;font-size:15px;border-radius:14px}
@@ -224,6 +224,15 @@ textarea.inp{height:auto;padding:10px 12px;resize:vertical}
 .modal p{color:var(--mut);font-size:13.5px;margin-top:-10px}
 .field label{display:flex;justify-content:space-between;font-size:12px;color:var(--mut);margin-bottom:7px}
 .field label span.ok{color:var(--ok)}
+.steps{margin:0;padding-left:20px;display:grid;gap:6px}
+.brandbox{min-height:96px;border:1px solid var(--line);border-radius:12px;background:#131313;display:grid;place-items:center;padding:14px;overflow:hidden}
+.brandbox img{max-width:100%;max-height:68px;object-fit:contain}
+.trailview{display:grid;justify-items:center;gap:8px}
+.trailview video{height:190px;max-width:100%;border-radius:10px;background:#000}
+.trailview small{color:var(--mut);font-size:12px}
+.brandrow{display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap}
+.lmodel .hint code{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:1px 6px;user-select:all}
+.lmodel .hint a{color:var(--acc);cursor:pointer}
 .mrow{display:flex;gap:10px;justify-content:flex-end}
 
 /* toasts */

@@ -20,7 +20,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import cancel, config, download, estimate, llm, render, tracking, transcribe, upscale
+from . import brand, cancel, config, download, estimate, llm, render, tracking, transcribe, upscale
 from .ffutil import probe
 from .resources import governor
 
@@ -357,7 +357,7 @@ def _run_pipeline(jid: str) -> None:
             _begin(jid)                       # now the real duration is known: re-plan
         src = job["source"]
         source = job_dir(jid) / src["file"]
-        limit = 120.0 if opts.get("test_mode") else None
+        limit = config.TEST_SECONDS if opts.get("test_mode") else None
         language = None if opts.get("language") == "auto" else "en"
         audio_seconds = min(src["duration"], limit or src["duration"])
 
@@ -526,7 +526,8 @@ def _run_pipeline(jid: str) -> None:
             _pmap(one, todo, governor.workers_for("render", limit=n))
             ready = [c for c in get(jid)["clips"] if c["id"] in fracs and c["status"] == "ready"]
             if len(ready) == n and not cancel.job_cancelled():
-                secs = sum(c["end"] - c["start"] for c in ready) + (2.0 * n if opts.get("outro") else 0.0)
+                now_job = get(jid)
+                secs = sum(c["end"] - c["start"] + (brand.trailing_seconds() if outro_on(now_job, c) else 0.0) for c in ready)
                 estimate.record(f"render:{opts['format']}" + (":better" if opts.get("enhance", "better") == "better" else ""), max(0.01, (time.time() - t_rn - 2 * n)) / max(1.0, secs))
         _set(jid, status="ready", stage="render", message="Done", progress=1.0,
              eta={"remaining": 0, "stages": {}, "learned": True})
@@ -557,6 +558,12 @@ def captions_on(job: dict, clip: dict) -> bool:
     """Whether this clip shows captions: its own switch if set, otherwise the project's."""
     own = clip.get("captions")
     return job["options"].get("captions", True) if own is None else bool(own)
+
+
+def outro_on(job: dict, clip: dict) -> bool:
+    """Whether the trailing video follows this clip: its own switch if set, otherwise the project's."""
+    own = clip.get("outro")
+    return bool(job["options"].get("outro", False) if own is None else own)
 
 
 def crop_keys_for(clip: dict) -> list[dict]:
@@ -724,7 +731,7 @@ def _prepare_ai(jid: str, cid: str, on_progress) -> tuple[dict | None, float, di
 def _new_clip(cid: str, name: str, start: float, end: float, fmt: str, title: str | None = None) -> dict:
     return {"id": cid, "name": name, "title": title or name, "start": round(start, 2), "end": round(end, 2),
             "format": fmt, "status": "queued", "error": None, "message": "", "progress": 0.0,
-            "version": 0, "custom_words": None, "custom_range": None, "title_pending": False, "stale": False, "show_title": None, "captions": None, "crop": None,
+            "version": 0, "custom_words": None, "custom_range": None, "title_pending": False, "stale": False, "show_title": None, "captions": None, "outro": None, "crop": None,
             "ai_upscale": False, "ai": None}
 
 
@@ -843,7 +850,7 @@ def _render_clip(jid: str, cid: str, on_frac=None, queued: bool = False) -> None
                     info={"width": src["width"], "height": src["height"], "has_audio": src["has_audio"]},
                     start=clip["start"], end=clip["end"], title=clip["title"], words=words, fmt=clip["format"],
                     captions=captions_on(job, clip), show_title=title_on(job, clip),
-                    outro=opts.get("outro", False), out_path=out, workdir=cdir, clip_id=cid,
+                    outro=outro_on(job, clip), out_path=out, workdir=cdir, clip_id=cid,
                     on_progress=(lambda f: on_progress(ai_share + f * (1 - ai_share))) if enlarged else on_progress,
                     threads=threads, crop_keys=crop_keys_for(clip), enhance=opts.get("enhance", "better"),
                     enlarged=enlarged)
@@ -909,7 +916,7 @@ def _validate_range(job: dict, start: float, end: float) -> None:
 
 
 def edit_clip(jid: str, cid: str, *, start: float | None = None, end: float | None = None,
-              title: str | None = None, fmt: str | None = None, show_title=KEEP, captions=KEEP, crop=KEEP,
+              title: str | None = None, fmt: str | None = None, show_title=KEEP, captions=KEEP, outro=KEEP, crop=KEEP,
               ai_upscale=KEEP) -> None:
     job = get(jid)
     clip = _clip(job, cid)
@@ -935,6 +942,8 @@ def edit_clip(jid: str, cid: str, *, start: float | None = None, end: float | No
             c["show_title"] = show_title
         if captions is not KEEP:
             c["captions"] = captions
+        if outro is not KEEP:
+            c["outro"] = outro
         if crop_value is not KEEP:
             c["crop"] = crop_value
         if ai_upscale is not KEEP:
@@ -1088,6 +1097,8 @@ def restyle(jid: str, *, fmt: str | None, captions: bool | None, show_title: boo
                 c["show_title"] = None      # "apply to all" wins over per-clip switches
         if outro is not None:
             o["outro"] = outro
+            for c in j["clips"]:
+                c["outro"] = None           # "apply to all" wins over per-clip switches
     mutate(jid, apply)
     for c in get(jid)["clips"]:
         queue_render(jid, c["id"])
@@ -1196,7 +1207,8 @@ def preview_path(jid: str, cid: str, fmt: str, start: float | None, end: float |
         job = get(jid)
         clip = _clip(job, cid)
     keys = crop_keys_for(clip) if fmt in render.CROPPING else []
-    key = hashlib.sha1(json.dumps([fmt, round(s, 2), round(e, 2), ttl, subbed, titled, rel, src["file"], keys,
+    logo = [brand.status("logo")["v"]] if fmt == "signature" else []            # a new logo needs a new picture
+    key = hashlib.sha1(json.dumps([*logo, fmt, round(s, 2), round(e, 2), ttl, subbed, titled, rel, src["file"], keys,
                                    None if at is None else round(at, 2), opts.get("enhance", "better")], sort_keys=True).encode()).hexdigest()[:20]
     pdir = job_dir(jid) / "previews"
     pdir.mkdir(exist_ok=True)

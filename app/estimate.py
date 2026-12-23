@@ -12,7 +12,7 @@ import math
 import threading
 import time
 
-from . import config, transcribe
+from . import brand, config, transcribe
 from . import render
 from .resources import governor
 
@@ -94,7 +94,7 @@ def estimate(duration: float, opts: dict, *, download_bytes: float | None = None
              clips: list[dict] | None = None, skip_download: bool = True) -> dict:
     """Seconds per step for a video `duration` seconds long. `clips` (start/end) refines titles and rendering
     once the real clips are known."""
-    limit = 120.0 if (test_mode or opts.get("test_mode")) else None
+    limit = config.TEST_SECONDS if (test_mode or opts.get("test_mode")) else None
     audio = min(duration, limit or duration)
     st: dict[str, dict] = {}
 
@@ -143,7 +143,7 @@ def estimate(duration: float, opts: dict, *, download_bytes: float | None = None
                            RENDER_RATE.get(fmt, 0.55) * _cpu_scale() * (ENHANCE_FACTOR if better else 1.0))
     if not learned and fmt in render.CROPPING and opts.get("follow", True):
         rrate += TRACK_RATE * _cpu_scale()            # a measured rate already includes the time spent finding the speaker
-    extra = 2.0 * n_clips if opts.get("outro") else 0.0
+    extra = brand.trailing_seconds() * n_clips if opts.get("outro") else 0.0
     st["render"] = {"est": (clip_seconds + extra) * rrate + 2 * n_clips, "learned": learned}
 
     total = sum(s["est"] for s in st.values())

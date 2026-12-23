@@ -17,13 +17,21 @@ from pydantic import BaseModel
 
 import threading
 
-from . import config, estimate, jobs, llm, render, tracking, transcribe, upscale
+from . import brand, config, estimate, jobs, llm, render, tracking, transcribe, upscale
 from . import download as ytdl
 from . import resources
 from .ffutil import FFmpegError, probe
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 app = FastAPI(title="ChopScene v2")
+
+
+def _code_stamp() -> int:
+    """Newest change of the program files. If it differs from when this server started, an update waits for a restart."""
+    return max(f.stat().st_mtime_ns for f in Path(__file__).parent.glob("*.py"))
+
+
+_started_with = _code_stamp()
 ALLOWED = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 
 
@@ -91,9 +99,11 @@ def _bad(exc: Exception):
 @app.get("/api/config")
 def get_config():
     return {
+        "needs_restart": _code_stamp() != _started_with,
         "formats": render.FORMATS,
         "providers": config.provider_status(),
         "ollama_model": config.ollama_model(),
+        "ollama_suggested": _local_models([])["suggested"],
         "resource_mode": resources.mode(),
         "engine": transcribe.engine_preference(),
         "faster_available": transcribe.faster_available(),
@@ -108,7 +118,9 @@ def get_config():
         "clip_lengths": config.CLIP_LENGTHS,
         "stages": jobs.STAGES,
         "ffmpeg": config.ffmpeg_ok(),
-        "outro": render.outro_available(),
+        "logo": brand.status("logo"),
+        "trailing": brand.trailing_status(),
+        "test_minutes": round(config.TEST_SECONDS / 60),
         "mock": os.environ.get("CHOPSCENE_MOCK_LLM") == "1",
     }
 
@@ -173,13 +185,89 @@ def get_estimate(body: EstimateBody):
             "stages": {k: {"est": round(v["est"]), "learned": v["learned"]} for k, v in est["stages"].items()}}
 
 
+def _local_models(installed: list[dict]) -> dict:
+    """Installed models and the suggestions that are not among them, each with whether this computer has the memory for it."""
+    total = resources.governor.snap.ram_total
+
+    def fit(m: dict) -> dict:            # the model, its working memory and the rest of the computer
+        return {**m, "fits": m["gb"] * 1.2e9 + 2 * resources.GB <= total}
+    names = [m["name"] for m in installed]
+    return {"models": names, "installed": [fit(m) for m in installed],
+            "suggested": [fit(m) for m in config.OLLAMA_SUGGESTED if m["name"] not in names]}
+
+
 @app.get("/api/ollama/models")
 def ollama_models():
+    """The models Ollama has on this computer, and a few suggestions with what they need."""
+    installed, running = [], False
     try:
-        with urllib.request.urlopen("http://localhost:11434/api/tags", timeout=2) as r:
-            return {"models": [m["name"] for m in json.load(r).get("models", [])]}
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=8) as r:      # "localhost" costs 2 s extra on Windows
+            found = json.load(r).get("models") or []
+        running = True
+        # models that only make embeddings cannot answer questions
+        installed = [{"name": m["name"], "gb": round((m.get("size") or 0) / 1e9, 1)} for m in found
+                     if "completion" in (m.get("capabilities") or ["completion"])]
     except Exception:
-        return {"models": []}
+        pass
+    return {"running": running, **_local_models(installed)}
+
+
+def _check_local_model(opts: dict) -> None:
+    """Say it now when the chosen local model is not there, not after the whole video was transcribed."""
+    if opts["provider"] != "ollama" or os.environ.get("CHOPSCENE_MOCK_LLM") == "1":
+        return
+    have, want = ollama_models(), opts["model"] or config.ollama_model()
+    if have["running"] and want not in have["models"] and f"{want}:latest" not in have["models"]:
+        _bad(ValueError(f"The local model {want} is not on this computer yet. Download it with: ollama pull {want}, or choose another model."))
+
+
+# --------------------------------------------------------------------------- #
+# the user's logo (Signature design) and trailing video
+# --------------------------------------------------------------------------- #
+@app.get("/api/logo.png")
+def logo_picture():
+    path = brand.path("logo")
+    if not path.is_file():
+        raise HTTPException(404, "There is no logo.")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/logo")
+def logo_upload(file: UploadFile = File(...)):
+    try:
+        return brand.save_logo(file.file.read(brand.LOGO_BYTES + 1))
+    except ValueError as exc:
+        _bad(exc)
+
+
+@app.delete("/api/logo")
+def logo_reset():
+    return brand.reset("logo")
+
+
+@app.get("/api/trailing.mp4")
+def trailing_video():
+    path = brand.path("trailing")
+    if not path.is_file():
+        raise HTTPException(404, "There is no trailing video.")
+    return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/trailing")
+def trailing_upload(file: UploadFile = File(...)):
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in ALLOWED:
+        raise HTTPException(400, "Use an MP4, MOV, MKV, AVI, WEBM or M4V video.")
+    try:
+        return brand.save_trailing(file.file, ext)
+    except ValueError as exc:
+        _bad(exc)
+
+
+@app.delete("/api/trailing")
+def trailing_reset():
+    brand.reset("trailing")
+    return brand.trailing_status()
 
 
 # --------------------------------------------------------------------------- #
@@ -311,7 +399,7 @@ def _clean_options(raw: dict) -> dict:
         "enhance": raw.get("enhance") if raw.get("enhance") in render.ENHANCE else "better",
         "video_type": raw.get("video_type") if raw.get("video_type") in {t["id"] for t in llm.VIDEO_TYPES} else "other",
         "video_note": llm.clean_note(raw.get("video_note")),
-        "outro": bool(raw.get("outro", False)) and render.outro_available(),
+        "outro": bool(raw.get("outro", False)) and brand.status("trailing")["available"],
         "test_mode": bool(raw.get("test_mode", False)),
     }
 
@@ -338,6 +426,7 @@ async def create_job(file: UploadFile | None = File(None), options: str = Form("
         opts = _clean_options(json.loads(options or "{}"))
     except json.JSONDecodeError:
         raise HTTPException(400, "Bad options.")
+    await run_in_threadpool(_check_local_model, opts)
 
     if url:  # a link instead of an upload: the worker downloads it first
         try:
@@ -501,7 +590,7 @@ def restyle(jid: str, body: Restyle):
     _job(jid)
     try:
         jobs.restyle(jid, fmt=body.format, captions=body.captions, show_title=body.show_title,
-                     outro=body.outro if render.outro_available() else None)
+                     outro=body.outro if brand.status("trailing")["available"] else None)
     except ValueError as exc:
         _bad(exc)
     return {"ok": True}
@@ -532,6 +621,7 @@ class ClipEdit(BaseModel):
     format: str | None = None
     show_title: bool | None = None   # true/false = this clip's own switch; null = follow the project
     captions: bool | None = None     # same idea for captions
+    outro: bool | None = None        # same idea for the trailing video
     crop: dict | None = None         # {"mode": "auto" | "center" | "manual", "keys": [...], "engine": ...}
     ai_upscale: bool | None = None   # enlarge this clip's picture with the AI upscaler (optional download)
 
@@ -540,7 +630,7 @@ class ClipEdit(BaseModel):
 def edit_clip(jid: str, cid: str, body: ClipEdit):
     _job(jid)
     try:
-        extra = {k: getattr(body, k) for k in ("show_title", "captions", "crop", "ai_upscale") if k in body.model_fields_set}
+        extra = {k: getattr(body, k) for k in ("show_title", "captions", "outro", "crop", "ai_upscale") if k in body.model_fields_set}
         jobs.edit_clip(jid, cid, start=body.start, end=body.end, title=body.title, fmt=body.format, **extra)
     except KeyError:
         raise HTTPException(404, "Clip not found.")

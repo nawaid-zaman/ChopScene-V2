@@ -10,8 +10,8 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from . import config, tracking
-from .ffutil import probe, run_ffmpeg
+from . import brand, config, tracking
+from .ffutil import run_ffmpeg
 
 W, H = 1080, 1920
 
@@ -274,9 +274,10 @@ def _signature(ass, words, title, dur, info, captions):
          f"color=c=0x131313:s={W}x{H}:r=30[bg]",
          f"[src]{_square_crop(info)},scale=940:940{_flags(info)}{_sharp(info, 940 / max(1, min(info['width'], info['height'])))}[fg]",
          "[bg][fg]overlay=70:640:shortest=1[t1]",
-         "[1:v]scale=420:-1[lg]",
-         "[t1][lg]overlay=105:292[base]"]
-    return ";".join(g), [["-i", str(config.ASSETS / "logo.png")]]
+         # any shape of logo fits above the title: at most 420 wide and 160 high, centred on the same line
+         "[1:v]scale=420:160:force_original_aspect_ratio=decrease[lg]",
+         "[t1][lg]overlay=105:'332-floor(h/2)'[base]"]
+    return ";".join(g), [["-i", str(brand.path("logo"))]]
 
 
 def _fullbleed(ass, words, title, dur, info, captions):
@@ -344,20 +345,6 @@ def _aurora(ass, words, title, dur, info, captions):
 BUILDERS = {"signature": _signature, "fullbleed": _fullbleed, "blurframe": _blurframe,
             "cinema": _cinema, "creator": _creator, "aurora": _aurora}
 
-_outro_dur: float | None = None
-
-
-def _outro_duration() -> float:
-    global _outro_dur
-    if _outro_dur is None:
-        _outro_dur = probe(config.ASSETS / "outro.mp4")["duration"]
-    return _outro_dur
-
-
-def outro_available() -> bool:
-    return (config.ASSETS / "outro.mp4").exists()
-
-
 # --------------------------------------------------------------------------- #
 # rendering
 # --------------------------------------------------------------------------- #
@@ -418,15 +405,16 @@ def render_clip(*, src: str, info: dict, start: float, end: float, title: str, w
     source_in = ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", src]
     inputs = [["-i", enlarged["path"]], *extra, source_in] if enlarged else [source_in, *extra]
     total = dur
-    use_outro = outro and outro_available()
-    if use_outro:
-        od = _outro_duration()
+    trail = brand.trailing() if outro else None
+    if trail:
+        od = trail["duration"]
         total += od
         oi = len(inputs)
-        inputs.append(["-i", str(config.ASSETS / "outro.mp4")])
+        inputs.append(["-i", trail["path"]])
         graph += (f";[{oi}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
                   f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x131313,setsar=1,fps=30,format=yuv420p[tv]"
-                  f";anullsrc=r=48000:cl=stereo:d={od:.3f}[ta]"
+                  + (f";[{oi}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:{od:.3f}[ta]" if trail["has_audio"]
+                     else f";anullsrc=r=48000:cl=stereo:d={od:.3f}[ta]") +
                   ";[vmain][a0][tv][ta]concat=n=2:v=1:a=1[vout][aout]")
         vmap, amap = "[vout]", "[aout]"
     else:

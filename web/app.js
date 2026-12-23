@@ -310,13 +310,8 @@ function renderCreate() {
     ollamaRow.style.display = S.opts.provider === 'ollama' ? 'block' : 'none';
     dsRow.style.display = S.opts.provider === 'deepseek' ? 'block' : 'none';
   };
-  const modelSel = h('select', { onchange: e => { S.opts.model = e.target.value; saveOpts(); } });
-  ollamaRow.append(modelSel);
-  api('/api/ollama/models').then(r => {
-    const names = r.models.length ? r.models : [cfg.ollama_model];
-    if (!S.opts.model || !names.includes(S.opts.model)) S.opts.model = names[0];
-    names.forEach(n => modelSel.append(h('option', { value: n, selected: n === S.opts.model }, n)));
-  });
+  if (!S.opts.model) S.opts.model = cfg.ollama_model;
+  ollamaRow.append(localModelPicker(S.opts.model, name => { S.opts.model = name; saveOpts(); }).el);
   const provSeg = seg(Object.entries(cfg.providers).map(([id, p]) => ({ id, label: p.label })), S.opts.provider, id => { S.opts.provider = id; saveOpts(); paintProv(); });
   paintProv();
 
@@ -360,8 +355,8 @@ function renderCreate() {
         toggle('Captions', 'Burn subtitles into every clip', 'captions'),
         toggle('Title', 'Show an AI-written title', 'show_title'),
         toggle('Follow the speaker', 'Keep them in frame when a design crops the video', 'follow'),
-        cfg.outro ? toggle('Outro', 'Append your outro clip at the end', 'outro') : null,
-        toggle('Test run', 'Only look at the first 2 minutes, make 1 clip', 'test_mode'))))));
+        cfg.trailing.available ? toggle('Trailing video', 'Add your own video to the end of every clip', 'outro') : null,
+        toggle('Test run', `Only look at the first ${cfg.test_minutes} minutes, make 1 clip`, 'test_mode'))))));
 
   /* go */
   const goBtn = h('button', { class: 'btn primary', onclick: start }, 'Create clips');
@@ -533,13 +528,13 @@ function renderProject(fresh) {
         onclick: () => toggle('format', f.id) }, f.name)));
       const tg = (label, k) => h('button', { class: 'chip' + (val(k) ? ' on' : '') + (k in pend ? ' pend' : ''), onclick: () => toggle(k, !val(k)) }, label);
       const bar = h('div', { class: 'card style-bar' }, h('span', { class: 'lbl' }, 'Design for all'), chips,
-        h('div', { class: 'mini-tg' }, tg('Captions', 'captions'), tg('Title', 'show_title'), S.cfg.outro ? tg('Outro', 'outro') : null));
+        h('div', { class: 'mini-tg' }, tg('Captions', 'captions'), tg('Title', 'show_title'), S.cfg.trailing.available ? tg('Trailing video', 'outro') : null));
       const kids = [bar];
       if (Object.keys(pend).length) {
         const names = [];
         if ('format' in pend) names.push(`the ${(S.cfg.formats.find(f => f.id === pend.format) || {}).name} design`);
-        for (const [k, label] of [['captions', 'captions'], ['show_title', 'the title'], ['outro', 'the outro']])
-          if (k in pend) names.push(`${pend[k] ? 'show' : 'hide'} ${label}`);
+        for (const [k, label] of [['captions', 'captions'], ['show_title', 'the title'], ['outro', 'the trailing video']])
+          if (k in pend) names.push(`${k === 'outro' ? (pend[k] ? 'add' : 'leave out') : pend[k] ? 'show' : 'hide'} ${label}`);
         const n = j.clips.length;
         kids.push(h('div', { class: 'card confirm' },
           h('div', {}, h('b', {}, `Apply to all ${n} clip${n === 1 ? '' : 's'}?`),
@@ -884,7 +879,8 @@ function openDrawer(d) {
   const dur = j.source.duration;
   const titleWas = clip ? (clip.show_title == null ? j.options.show_title !== false : !!clip.show_title) : true;
   const capsWas = clip ? (clip.captions == null ? j.options.captions !== false : !!clip.captions) : true;
-  const st = { start: clip ? clip.start : 0, end: clip ? clip.end : Math.min(dur, 45), format: clip ? clip.format : j.options.format, version: clip ? clip.version : 0, show_title: titleWas, captions: capsWas };
+  const trailWas = clip ? (clip.outro == null ? !!j.options.outro : !!clip.outro) : false;
+  const st = { start: clip ? clip.start : 0, end: clip ? clip.end : Math.min(dur, 45), format: clip ? clip.format : j.options.format, version: clip ? clip.version : 0, show_title: titleWas, captions: capsWas, outro: trailWas };
   d.state = st;
   let fr = null;                       // the framing editor (edit mode only)
 
@@ -926,6 +922,19 @@ function openDrawer(d) {
     capsBtn.classList.toggle('on', st.captions);
     capsBtn.textContent = st.captions ? 'Captions on' : 'Captions off';
     capsNote.textContent = st.captions ? 'Words appear on screen as they are spoken.' : 'The clip is made without captions.';
+  }
+
+  /* per-clip trailing video switch */
+  const trailBtn = h('button', { class: 'chip', onclick: () => { st.outro = !st.outro; paintTrailSwitch(); } });
+  const trailNote = h('small');
+  const trailSwitch = h('div', { class: 'titleswitch' }, h('div', {}, h('b', { style: { fontWeight: 540, fontSize: '13px' } }, 'Add the trailing video to this clip'), trailNote), trailBtn);
+  function paintTrailSwitch() {
+    const t = S.cfg.trailing;
+    trailBtn.classList.toggle('on', st.outro && t.available);
+    trailBtn.disabled = !t.available;
+    trailBtn.textContent = st.outro && t.available ? 'Trailing video on' : 'Trailing video off';
+    trailNote.replaceChildren(...(!t.available ? ['Upload one in ', h('a', { onclick: openSettings }, 'Settings'), ' first.']
+      : [st.outro ? `Your trailing video plays after the clip and makes it ${t.seconds} seconds longer.` : 'The clip ends where it ends, with nothing added.']));
   }
 
   /* optional AI upscale for this clip */
@@ -994,7 +1003,7 @@ function openDrawer(d) {
       img.className = 'pvimg';
       img.onload = () => { if (gen !== pvGen) return; $$('.pvimg', box).forEach(x => x.remove()); box.append(img); box.classList.remove('loading'); box.classList.add('real'); };
       img.onerror = () => { if (gen === pvGen) box.classList.remove('loading'); };
-      img.src = `/api/jobs/${j.id}/clips/${d.cid}/preview/${id}.jpg?${q}`;
+      img.src = `/api/jobs/${j.id}/clips/${d.cid}/preview/${id}.jpg?${q}` + (id === 'signature' ? '&logo=' + S.cfg.logo.v : '');
     });
   };
   const schedulePreviews = () => { clearTimeout(pvTimer); pvTimer = setTimeout(loadPreviews, 800); };
@@ -1021,6 +1030,7 @@ function openDrawer(d) {
         catch (e) { toast(e.message, true); }
       } }, 'Re-subtitle')),
       h('div', { class: 'hint' }, 'Transcribes just this clip again with a more accurate model, then re-renders it.')));
+    body.append(h('div', {}, h('div', { class: 'lab' }, 'Trailing video'), trailSwitch));
     body.append(h('div', {}, h('div', { class: 'lab' }, 'Download'), h('div', { class: 'dl' },
       h('a', { class: 'btn ghost', href: `/api/jobs/${j.id}/clips/${d.cid}/download`, html: ICON.download + ' Finished clip' }),
       h('a', { class: 'btn ghost', href: `/api/jobs/${j.id}/clips/${d.cid}/download?raw=true`, html: ICON.download + ' Raw cut' }))));
@@ -1039,6 +1049,7 @@ function openDrawer(d) {
         await api(`/api/jobs/${j.id}/clips/${d.cid}`, { method: 'PATCH', json: { start: st.start, end: st.end, title: titleInp.value.trim() || undefined, format: st.format,
           ...(st.show_title !== titleWas ? { show_title: st.show_title } : {}),
           ...(st.captions !== capsWas ? { captions: st.captions } : {}),
+          ...(st.outro !== trailWas ? { outro: st.outro } : {}),
           ...(fr && fr.dirty ? { crop: fr.payload() } : {}),
           ...(aiOn !== aiWas ? { ai_upscale: aiOn } : {}) } });
         toast('Applying changes. Re-rendering…');
@@ -1052,7 +1063,7 @@ function openDrawer(d) {
     body, h('div', { class: 'df' }, h('button', { class: 'btn ghost', onclick: closeDrawer }, 'Cancel'), apply));
   $('#drawer').classList.add('on'); $('#scrim').classList.add('on'); $('#drawer').setAttribute('aria-hidden', 'false');
   d.ready = true;
-  if (real) { paintTitleSwitch(); paintCapsSwitch(); if (fr) fr.update(); paintAi(); loadAiPlan(); }
+  if (real) { paintTitleSwitch(); paintCapsSwitch(); paintTrailSwitch(); if (fr) fr.update(); paintAi(); loadAiPlan(); }
   loadPreviews();
   syncDrawer();
 }
@@ -1077,6 +1088,109 @@ function syncDrawer() {
 
 /* ---------------------------------------------------------------- settings modal */
 function closeModal() { $('#modal').classList.remove('on'); }
+/* A drop-down of local AI models: the ones Ollama has here, then suggestions that can be downloaded. */
+function localModelPicker(value, onpick) {
+  let cur = value;
+  const sel = h('select', { 'aria-label': 'Local model', onchange: () => { cur = sel.value; onpick(cur); paint(); } });
+  const note = h('div', { class: 'hint' });
+  const el = h('div', { class: 'lmodel' }, sel, note);
+  let list = null;            // null until Ollama has answered
+  const size = m => m.gb ? ` · ${m.gb} GB` : '';
+  const opt = (m, text) => h('option', { value: m.name, selected: m.name === cur }, text + (m.fits ? '' : ' · too big for this computer'));
+  const paint = () => {
+    if (!list) { note.textContent = 'Asking Ollama which models are on this computer…'; return; }
+    const here = list.installed.find(m => m.name === cur || m.name === cur + ':latest');
+    const m = here || list.suggested.find(x => x.name === cur);
+    const kids = [];
+    if (!list.running) kids.push('Ollama does not answer, so it is probably not running. Start it (or get it from ollama.com), then open this list again. ');
+    if (!here) {
+      const cmd = `ollama pull ${cur}`;
+      kids.push(list.running ? 'Not on this computer yet. ' : '', `To download this model once${m && m.gb ? ` (${m.gb} GB)` : ''}, run `, h('code', {}, cmd), ' in a terminal. ',
+        h('a', { onclick: async () => { try { await navigator.clipboard.writeText(cmd); toast('Command copied'); } catch { toast('Could not copy. Select the text instead.', true); } } }, 'Copy'));
+    } else kids.push('On this computer and ready to use. ');
+    if (m && !m.fits) kids.push(h('div', {}, 'It needs more memory than this computer has, so it would be very slow or not start.'));
+    note.replaceChildren(...kids);
+  };
+  const fill = r => {
+    const known = [...r.installed, ...r.suggested].some(m => m.name === cur);
+    const group = (label, models, text) => models.length ? h('optgroup', { label }, ...models.map(m => opt(m, text(m)))) : null;
+    const groups = [
+      known ? null : h('option', { value: cur, selected: true }, cur),
+      group('On this computer', r.installed, m => m.name + size(m)),
+      group('Can be downloaded', r.suggested, m => `${m.name} · ${m.hint}${size(m)}`)];
+    sel.replaceChildren(...groups.filter(Boolean));
+    paint();
+  };
+  const load = async () => {
+    let r;
+    try { r = await api('/api/ollama/models'); } catch { return; }
+    if (list && JSON.stringify(r) === JSON.stringify(list)) return;      // nothing new: leave an open list alone
+    list = r;
+    fill(r);
+  };
+  fill({ installed: [], suggested: S.cfg.ollama_suggested });            // the choices are there at once
+  sel.addEventListener('focus', load);
+  load();
+  return { el };
+}
+
+/* The user's own logo or trailing video. Saved as soon as a file is chosen; the default can be brought back. */
+function brandField(o) {
+  const own = h('span', { class: 'ok' });
+  const file = h('input', { type: 'file', accept: o.accept, 'data-kind': o.key, style: { display: 'none' } });
+  const up = h('button', { class: 'btn ghost sm', onclick: () => file.click() });
+  const reset = h('button', { class: 'btn ghost sm', onclick: () => change({ method: 'DELETE' }, `Default ${o.name} restored`) }, `Use the default ${o.name}`);
+  const note = h('span', { class: 'hint', style: { margin: 0 } });
+  const paint = () => {
+    const st = S.cfg[o.key];
+    o.show(st);
+    own.textContent = st.custom ? `Your ${o.name}` : '';
+    up.textContent = st.custom ? `Change the ${o.name}` : `Upload a ${o.name}`;
+    reset.style.display = st.custom ? '' : 'none';
+  };
+  const change = async (req, done) => {
+    up.disabled = reset.disabled = true;
+    note.textContent = req.body ? o.busy : '';
+    try { S.cfg[o.key] = await api(o.url, req); paint(); toast(done); }
+    catch (e) { toast(e.message, true); }
+    finally { up.disabled = reset.disabled = false; note.textContent = ''; file.value = ''; }
+  };
+  file.onchange = () => {
+    if (!file.files[0]) return;
+    const fd = new FormData();
+    fd.append('file', file.files[0]);
+    change({ method: 'POST', body: fd }, o.saved);
+  };
+  paint();
+  return h('div', { class: 'field' }, h('label', {}, o.label, own), h('div', { class: 'brandbox' }, o.view),
+    h('div', { class: 'brandrow' }, up, reset, note, file), h('div', { class: 'hint' }, o.hint));
+}
+
+function logoSettingsField() {
+  const img = h('img', { alt: 'Logo' });
+  return brandField({
+    key: 'logo', name: 'logo', label: 'Logo', url: '/api/logo', view: img, busy: 'Saving…', saved: 'Logo saved',
+    accept: '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp', show: st => { img.src = '/api/logo.png?v=' + st.v; },
+    hint: 'Shown at the top of the Signature design, on this dark background. A light logo saved as a PNG with a see-through background looks best. Clips you already made keep their old logo until you render them again.',
+  });
+}
+
+function trailingSettingsField() {
+  const vid = h('video', { controls: true, preload: 'metadata', playsinline: true });
+  const none = h('span', { class: 'hint', style: { margin: 0 } }, 'No trailing video yet');
+  const len = h('small');
+  return brandField({
+    key: 'trailing', name: 'trailing video', label: 'Trailing video', url: '/api/trailing', view: h('div', { class: 'trailview' }, vid, none, len),
+    busy: 'Preparing your video…', saved: 'Trailing video saved', accept: '.mp4,.mov,.mkv,.avi,.webm,.m4v,video/*',
+    show: st => {
+      vid.style.display = st.available ? '' : 'none'; none.style.display = st.available ? 'none' : '';
+      len.textContent = st.available ? `${st.seconds} seconds` : '';
+      if (st.available) vid.src = '/api/trailing.mp4?v=' + st.v; else vid.removeAttribute('src');
+    },
+    hint: `Plays after the end of a clip, with its own sound. Up to ${S.cfg.trailing.max_seconds} seconds; a tall 1080 × 1920 video fits best. Saving it here does not switch it on: turn on Trailing video for a project, or in a clip's editor. Clips you already made keep the old one until you render them again.`,
+  });
+}
+
 function aiSettingsField() {
   const box = h('div', { class: 'field aibox' });
   let timer = null, memTimer = null;
@@ -1136,12 +1250,15 @@ function openSettings() {
     resNote.textContent = `This computer: ${r.cores} threads (${r.physical_cores} cores), ${r.ram_free_gb} of ${r.ram_total_gb} GB RAM free` + (r.on_battery ? ', on battery' : '') +
       `. Right now ChopScene may run up to ${r.limits.render} render${r.limits.render === 1 ? '' : 's'}, ${r.limits.whisper} transcription part${r.limits.whisper === 1 ? '' : 's'} and ${r.limits.llm} AI request${r.limits.llm === 1 ? '' : 's'} at once.`;
   }).catch(() => { resNote.textContent = ''; });
+  const local = { model: S.opts.model || cfg.ollama_model };
   const modal = h('div', { class: 'modal' },
     h('h2', {}, 'Settings'),
     h('p', {}, 'Keys are saved to the .env file next to the app on this computer and are never shown again.'),
     key('k-deepseek', 'DeepSeek API key', 'deepseek'),
     key('k-chatgpt', 'ChatGPT (OpenAI) API key', 'chatgpt'),
-    h('div', { class: 'field' }, h('label', {}, 'Local model name (Ollama)'), h('input', { class: 'inp', id: 'k-ollama', value: cfg.ollama_model })),
+    h('div', { class: 'field' }, h('label', {}, 'Local model (Ollama)'), localModelPicker(local.model, name => { local.model = name; }).el),
+    logoSettingsField(),
+    trailingSettingsField(),
     h('div', { class: 'field' }, h('label', {}, 'Performance'),
       seg([{ id: 'auto', label: 'Auto', hint: 'Recommended' }, { id: 'gentle', label: 'Gentle', hint: 'Keeps the PC quiet' }, { id: 'max', label: 'Maximum', hint: 'Uses everything' }],
         perf.mode, id => { perf.mode = id; }),
@@ -1158,7 +1275,8 @@ function openSettings() {
     aiSettingsField(),
     h('div', { class: 'mrow' }, h('button', { class: 'btn ghost', onclick: closeModal }, 'Cancel'), h('button', { class: 'btn primary', onclick: async () => {
       try {
-        S.cfg = await api('/api/settings', { json: { deepseek_key: $('#k-deepseek').value, chatgpt_key: $('#k-chatgpt').value, ollama_model: $('#k-ollama').value, resource_mode: perf.mode, engine: perf.engine, tracker: perf.tracker } });
+        S.cfg = await api('/api/settings', { json: { deepseek_key: $('#k-deepseek').value, chatgpt_key: $('#k-chatgpt').value, ollama_model: local.model, resource_mode: perf.mode, engine: perf.engine, tracker: perf.tracker } });
+        S.opts.model = local.model; saveOpts();
         closeModal(); toast('Settings saved');
         if (!S.jobId) renderCreate();
       } catch (e) { toast(e.message, true); }
@@ -1168,9 +1286,20 @@ function openSettings() {
   $('#modal').onclick = e => { if (e.target === $('#modal')) closeModal(); };
 }
 
+/* The page is newer than the program behind it: say what to do instead of failing on the first click. */
+function showRestart() {
+  document.body.replaceChildren(h('div', { class: 'modal-wrap on' }, h('div', { class: 'modal', role: 'alert' },
+    h('h2', {}, 'ChopScene was updated'),
+    h('p', { style: { marginTop: 0 } }, 'Start it again to use the new version:'),
+    h('ol', { class: 'steps' }, h('li', {}, 'Close the black ChopScene window.'), h('li', {}, 'Double-click run.bat in the ChopScene v2 folder.')),
+    h('div', { class: 'hint', style: { margin: 0 } }, 'This page continues by itself when ChopScene is back. Your projects are safe; a project that was still being made can be resumed.'))));
+  setInterval(async () => { try { if ((await api('/api/config')).needs_restart === false) location.reload(); } catch { /* not back yet */ } }, 2500);
+}
+
 /* ---------------------------------------------------------------- boot */
 (async function boot() {
   S.cfg = await api('/api/config');
+  if (S.cfg.needs_restart !== false) return showRestart();      // also when a server from before this check answers
   if (!S.cfg.ffmpeg) toast('ffmpeg was not found. Install it (winget install Gyan.FFmpeg) and restart ChopScene.', true);
   if (!S.cfg.providers[S.opts.provider]) S.opts.provider = 'deepseek';
   await refreshJobs();

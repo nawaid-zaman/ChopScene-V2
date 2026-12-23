@@ -131,7 +131,18 @@ and Retry continues from there.
 
 Open **Settings** in the app. Keys are written to `.env` next to this file (same variable names
 as v1: `CHATGPT_API_KEY`, `DEEPSEEK_API_KEY`). You can also copy v1's `.env` here.
-"Local (Ollama)" needs no key.
+"Local (Ollama)" needs no key. Pick its model from the drop-down in Settings or on the New project page: the models Ollama
+already has here come first, then four suggestions with their size. ChopScene does not download them; it shows the
+`ollama pull` command to run once.
+
+## Your logo and trailing video
+
+**Settings > Logo > Upload a logo** (PNG, JPG or WebP, up to 10 MB). It appears at the top of the Signature design; any shape is
+fitted above the title. It is kept in `data/brand`, and **Use the default logo** brings back `assets/logo.png`.
+
+**Settings > Trailing video** takes a video of up to 60 seconds (500 MB) that plays, with its sound, after the end of a clip.
+Switch it on for a new project under Finishing, for all clips of a project under Design for all, or for one clip in its editor.
+A default comes from `assets/outro.mp4`; in the code and in saved projects the setting is called `outro`.
 
 The server only listens on this computer and refuses requests that come from other websites.
 
@@ -143,6 +154,7 @@ app/jobs.py        job store, worker queue, pipeline, clip edits
 app/llm.py         prompts, providers, table parsing
 app/download.py    yt-dlp link lookup and download
 app/transcribe.py  Whisper
+app/brand.py       the user's logo and trailing video
 app/render.py      designs, ASS captions, ffmpeg graphs, the moving crop window
 app/tracking.py    camera cuts, face detection, who is speaking, crop keyframes
 app/upscale.py     optional AI upscaler (Upscayl): download, speed test, enlarging a clip
@@ -151,7 +163,7 @@ tools/             compare_trackers.py (face engines side by side)
 models/            face models used by tracking
 bin/upscayl/       the optional AI upscaler, created when you download it in Settings
 web/               index.html, styles.css, app.js (no build step)
-assets/            logo.png, outro.mp4 (used by Signature and the Outro option)
+assets/            logo.png, outro.mp4 (the default logo and trailing video)
 data/              projects and rendered clips (created at runtime)
 ```
 
@@ -159,7 +171,7 @@ data/              projects and rendered clips (created at runtime)
 
 ```
 ChopSceneEnv\Scripts\python.exe tests\run_tests.py            everything
-ChopSceneEnv\Scripts\python.exe tests\run_tests.py fixes      one suite (fixes, sync, projects, framing, quality, upscale, types)
+ChopSceneEnv\Scripts\python.exe tests\run_tests.py fixes      one suite (fixes, sync, settings, projects, framing, quality, upscale, types)
 ```
 
 They use a stand-in for the AI (`CHOPSCENE_MOCK_LLM=1`, no cost) and their own data folder, so your projects are never touched.
