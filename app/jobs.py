@@ -1,0 +1,1232 @@
+"""Job store and the processing pipeline.
+
+One background worker takes the projects one at a time; inside a project, and for renders started
+from edits, the Resource Governor decides how much may run side by side on this computer.  Every job
+is persisted as data/jobs/<id>/job.json, so results survive a restart.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import logging
+import math
+import os
+import shutil
+import threading
+import time
+import traceback
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import cancel, config, download, estimate, llm, render, tracking, transcribe, upscale
+from .ffutil import probe
+from .resources import governor
+
+log = logging.getLogger("chopscene")
+
+_lock = threading.RLock()
+_jobs: dict[str, dict] = {}
+_words_cache: dict[str, list[dict]] = {}
+_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="chopscene")
+# Renders started from edits run here, side by side if the Resource Governor says the machine can take it.
+_render_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="chopscene-render")
+_clip_locks: dict[tuple[str, str], threading.Lock] = {}
+_crop_locks: dict[tuple[str, str], threading.Lock] = {}
+_clock: dict[str, dict] = {}
+
+STAGES = [
+    {"id": "download", "label": "Get video"},
+    {"id": "transcribe", "label": "Transcribe"},
+    {"id": "analyze", "label": "Find moments"},
+    {"id": "titles", "label": "Write titles"},
+    {"id": "render", "label": "Render clips"},
+]
+
+
+def _submit(jid: str, fn, *args) -> None:
+    """Queue work for a job. Clears any old cancel request and binds the worker to the job."""
+    cancel.clear(jid)
+
+    def run() -> None:
+        cancel.bind(jid)
+        try:
+            fn(*args)
+        except cancel.Cancelled:
+            pass  # already tidied up where it was raised
+        finally:
+            cancel.bind(None)
+            _sweep_job(jid)
+    _executor.submit(run)
+
+
+# --------------------------------------------------------------------------- #
+# persistence
+# --------------------------------------------------------------------------- #
+def job_dir(jid: str) -> Path:
+    return config.JOBS / jid
+
+
+def _save(job: dict) -> None:
+    path = job_dir(job["id"]) / "job.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(job, indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_all() -> None:
+    with _lock:
+        for p in config.JOBS.glob("*/job.json"):
+            try:
+                job = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if job.get("status") in ("queued", "running"):
+                job["status"] = "error"
+                job["error"] = "ChopScene was closed while this was running. Press Retry to continue."
+            for c in job.get("clips", []):
+                if c.get("status") in ("queued", "rendering"):
+                    c["status"] = "error"
+                    c["error"] = "Interrupted. Re-render this clip."
+            _jobs[job["id"]] = job
+
+
+def get(jid: str) -> dict:
+    with _lock:
+        if jid not in _jobs:
+            raise KeyError(jid)
+        return copy.deepcopy(_jobs[jid])
+
+
+def list_jobs() -> list[dict]:
+    with _lock:
+        rows = sorted(_jobs.values(), key=lambda j: j["created"], reverse=True)
+        return [{
+            "id": j["id"], "name": j["name"], "status": j["status"], "created": j["created"],
+            "clips": len(j.get("clips", [])), "duration": j.get("source", {}).get("duration"),
+            "thumb": next((f"/media/{j['id']}/clips/{c['id']}.jpg?v={c['version']}"
+                           for c in j.get("clips", []) if c.get("version")), None),
+        } for j in rows]
+
+
+def mutate(jid: str, fn) -> dict:
+    with _lock:
+        job = _jobs[jid]
+        fn(job)
+        _save(job)
+        return job
+
+
+def _set(jid: str, **fields) -> None:
+    mutate(jid, lambda j: j.update(fields))
+
+
+def _clip(job: dict, cid: str) -> dict:
+    for c in job["clips"]:
+        if c["id"] == cid:
+            return c
+    raise KeyError(cid)
+
+
+def _set_clip(jid: str, cid: str, **fields) -> None:
+    mutate(jid, lambda j: _clip(j, cid).update(fields))
+
+
+# --------------------------------------------------------------------------- #
+# creating jobs
+# --------------------------------------------------------------------------- #
+def new_job_id() -> str:
+    return uuid.uuid4().hex[:10]
+
+
+def create_job(jid: str, filename: str, source: Path | None, info: dict, options: dict,
+               link: dict | None = None) -> dict:
+    """`source` is the uploaded file, or None when the video still has to be downloaded from `link`."""
+    job = {
+        "id": jid,
+        "name": (Path(filename).stem if not link else filename)[:80] or "Untitled",
+        "filename": filename,
+        "created": time.time(),
+        "status": "queued",
+        "stage": "download" if link else "transcribe",
+        "message": "Waiting to start",
+        "progress": 0.0,
+        "error": None,
+        "options": options,
+        "link": link,  # {"url": ..., "height": int | None}
+        "source": {"file": source.name if source else None, "duration": info["duration"],
+                   "width": info.get("width"), "height": info.get("height"),
+                   "has_audio": info.get("has_audio", True)},
+        "next_clip": 1,
+        "clips": [],
+    }
+    with _lock:
+        _jobs[jid] = job
+        _save(job)
+    _submit(jid, _run_pipeline, jid)
+    return get(jid)
+
+
+def unfinished_ai(job: dict) -> bool:
+    """Is there something the AI did not answer for: a part of the video, or a title?"""
+    return bool(job.get("skipped")) or any(c.get("title_pending") for c in job["clips"])
+
+
+def retry(jid: str) -> None:
+    for c in get(jid)["clips"]:
+        cancel.clear_clip(jid, c["id"])  # clips cancelled earlier render again on resume
+
+    def reset(j):
+        j["status"], j["error"], j["message"] = "queued", None, "Waiting to start"
+    mutate(jid, reset)
+    _submit(jid, _run_pipeline, jid)
+
+
+def delete_job(jid: str) -> None:
+    cancel.request(jid)
+    _clock.pop(jid, None)
+    with _lock:
+        _jobs.pop(jid, None)
+        _words_cache.pop(jid, None)
+    shutil.rmtree(job_dir(jid), ignore_errors=True)
+
+
+def _sweep_job(jid: str) -> None:
+    """A project deleted while something still had its files open: remove what Windows would not let go of then."""
+    with _lock:
+        gone = jid not in _jobs
+    if gone:
+        shutil.rmtree(job_dir(jid), ignore_errors=True)
+
+
+# --------------------------------------------------------------------------- #
+# the pipeline
+# --------------------------------------------------------------------------- #
+def _words(jid: str) -> list[dict]:
+    if jid not in _words_cache:
+        path = job_dir(jid) / "words.json"
+        _words_cache[jid] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    return _words_cache[jid]
+
+
+def _clip_words(jid: str, clip: dict) -> list[dict]:
+    """The words to use for a clip. "Re-subtitle" replaces them only for the part it listened to, so when the clip
+    is extended later the added part still gets its captions from the original transcript."""
+    own = clip.get("custom_words")
+    if own is None:
+        return _words(jid)
+    lo, hi = clip.get("custom_range") or ([own[0]["s"], own[-1]["e"]] if own else [clip["start"], clip["end"]])
+    first, last = (own[0]["s"], own[-1]["e"]) if own else (hi, lo)
+    before = [w for w in _words(jid) if (w["s"] + w["e"]) / 2 < lo and w["e"] <= first + 0.1]
+    after = [w for w in _words(jid) if (w["s"] + w["e"]) / 2 > hi and w["s"] >= last - 0.1]
+    return before + own + after
+
+
+STAGE_IDS = [st["id"] for st in STAGES]
+
+
+def _plan(jid: str) -> dict:
+    """Estimate and progress-bar slices for what is still left to do in this project."""
+    job = get(jid)
+    opts, src = job["options"], job["source"]
+    dur = float(src.get("duration") or 0.0)
+    done_clips = [c for c in job["clips"]]
+    todo = [c for c in done_clips if c["status"] != "ready"]
+    link = job.get("link") or {}
+    need_download = src["file"] is None
+    guess = (link.get("size") or dur * 600_000) if need_download else None   # ~4.8 Mbit/s if the size is unknown
+    est = estimate.estimate(dur, opts, download_bytes=guess, skip_download=not need_download,
+                            clips=todo if done_clips else None)
+    if (job_dir(jid) / "words.json").exists():
+        est["stages"]["transcribe"]["est"] = 0.0
+    if done_clips:
+        if not job.get("skipped"):
+            est["stages"]["analyze"]["est"] = 0.0
+        if not unfinished_ai(job):
+            est["stages"]["titles"]["est"] = 0.0
+        if not todo:
+            est["stages"]["render"]["est"] = 0.0
+    est["total"] = sum(v["est"] for v in est["stages"].values())
+    return {"est": est, "slices": estimate.slices(est)}
+
+
+def _begin(jid: str) -> dict:
+    plan = _plan(jid)
+    now = time.time()
+    c = {"est": plan["est"], "slices": plan["slices"], "stage": None, "t": now, "t0": now, "actual": {}, "last": 0.0, "last_p": -1.0}
+    _clock[jid] = c
+    return c
+
+
+def _progress(jid: str, stage: str, message: str, frac: float = 0.0) -> None:
+    """Record progress inside one step (frac 0..1). Works out the overall percentage and the time left."""
+    c = _clock.get(jid) or _begin(jid)
+    now = time.time()
+    if c["stage"] != stage:
+        if c["stage"]:
+            c["actual"][c["stage"]] = now - c["t"]
+        c["stage"], c["t"], c["last_p"] = stage, now, -1.0
+    frac = min(1.0, max(0.0, frac))
+    start, span = c["slices"][stage]
+    overall = round(start + span * frac, 4)
+    if abs(overall - c["last_p"]) < 0.002 and now - c["last"] < 0.6 and c["last_p"] >= 0:
+        return                                       # too small a change to bother the disk and the browser
+    c["last"], c["last_p"] = now, overall
+    rem = estimate.remaining(c["est"], stage, frac, now - c["t"])
+    idx = STAGE_IDS.index(stage)
+    eta = {"remaining": round(rem),
+           "stages": {sid: {"est": round(c["est"]["stages"][sid]["est"]),
+                            "actual": round(c["actual"][sid]) if sid in c["actual"] else None,
+                            "elapsed": round(now - c["t"]) if sid == stage else None,
+                            "state": "done" if i < idx else "now" if i == idx else "next"}
+                      for i, sid in enumerate(STAGE_IDS)},
+           "learned": c["est"].get("learned", False)}
+    _set(jid, stage=stage, message=message, progress=overall, eta=eta)
+
+
+def _pmap(fn, items: list, workers: int) -> list:
+    """Run fn over items, up to `workers` at a time, keeping the caller's project/clip binding for cancelling."""
+    if workers <= 1 or len(items) <= 1:
+        out = []
+        for it in items:
+            cancel.check()
+            out.append(fn(it))
+        return out
+    ctx = cancel.context()
+
+    def run(item):
+        cancel.bind(*ctx)
+        try:
+            return fn(item)
+        finally:
+            cancel.bind(None)
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="chopscene-par") as ex:
+        futures = [ex.submit(run, it) for it in items]
+        try:
+            return [f.result() for f in futures]
+        except BaseException:
+            for f in futures:
+                f.cancel()
+            raise
+
+
+def _add_usage(jid: str, part: dict) -> None:
+    """Add AI requests, tokens and the estimated cost of one step to the project's running total."""
+    if not part.get("requests"):
+        return
+
+    def apply(j):
+        total = j.setdefault("usage", llm.new_usage())
+        llm.add_usage(total, part)
+        total["cost"] = round(total["cost"], 5)
+    mutate(jid, apply)
+
+
+def _clip_text(words: list[dict], start: float, end: float) -> str:
+    return " ".join(w["w"] for w in words if start <= (w["s"] + w["e"]) / 2 <= end)
+
+
+def _run_pipeline(jid: str) -> None:
+    try:
+        cancel.check()  # cancelled while still waiting in the queue
+        _set(jid, status="running", error=None, ai_note=None)
+        _begin(jid)
+        job = get(jid)
+        opts = job["options"]
+
+        # 0. download from a link (skipped for uploads, and on retry if the file is already there)
+        if job["source"]["file"] is None:
+            link = job["link"]
+            _progress(jid, "download", "Contacting the site", 0.0)
+            t_dl = time.time()
+            path = download.download(
+                link["url"], link.get("height"), job_dir(jid),
+                on_progress=lambda f, msg: _progress(jid, "download", msg, f))
+            took = time.time() - t_dl
+            if took > 3:
+                estimate.record("download", path.stat().st_size / took)
+            _progress(jid, "download", "Reading the video", 1.0)
+            info = probe(path)
+
+            def store(j):
+                j["source"].update(file=path.name, duration=info["duration"], width=info["width"],
+                                   height=info["height"], has_audio=info["has_audio"], fps=info.get("fps"))
+            mutate(jid, store)
+            job = get(jid)
+            _begin(jid)                       # now the real duration is known: re-plan
+        src = job["source"]
+        source = job_dir(jid) / src["file"]
+        limit = 120.0 if opts.get("test_mode") else None
+        language = None if opts.get("language") == "auto" else "en"
+        audio_seconds = min(src["duration"], limit or src["duration"])
+
+        # 1. transcribe (skipped on retry if we already have the words)
+        words_path = job_dir(jid) / "words.json"
+        if not words_path.exists():
+            _progress(jid, "transcribe", "Preparing audio", 0.0)
+            audio = job_dir(jid) / "audio.wav"
+            transcribe.extract_audio(source, audio, duration=limit)
+            _progress(jid, "transcribe", "Listening to the video", 0.0)
+            state = {"note": "Listening to the video", "frac": 0.0, "t": None}
+
+            def on_note(text: str) -> None:
+                state["note"] = text
+                _progress(jid, "transcribe", text, state["frac"])
+
+            def on_frac(f: float) -> None:
+                if state["t"] is None and f > 0:
+                    state["t"] = time.time()          # start timing once decoding really runs (not model loading)
+                state["frac"] = f
+                _progress(jid, "transcribe", state["note"], f)
+
+            words, meta = transcribe.transcribe_run(audio, opts["whisper_model"], language, on_progress=on_frac, on_note=on_note)
+            if state["t"] and audio_seconds > 20:
+                estimate.record(f"transcribe:{meta['engine']}:{opts['whisper_model']}",
+                                (time.time() - state["t"]) / audio_seconds)
+            words_path.write_text(json.dumps(words), encoding="utf-8")
+            audio.unlink(missing_ok=True)
+            _words_cache[jid] = words
+            transcribe.release_if_tight()
+        words = _words(jid)
+        if not words:
+            raise RuntimeError("No speech was detected in this video, so there is nothing to clip.")
+
+        # 2. find the moments (again, for just the sections the AI could not read last time)
+        job = get(jid)
+        had_videos = any(c.get("version") for c in job["clips"])      # finished work: an AI failure must not stop it
+        again = [x["block"] for x in job.get("skipped") or []] if job["clips"] else None
+        if not job["clips"] or again:
+            _progress(jid, "analyze", "Reading the transcript", 0.0)
+            chunks = render._chunks(words, 2.0, 99)  # ~2 s subtitle entries, as in v1
+            duration = min(src["duration"], limit or src["duration"])
+            length = next(c for c in config.CLIP_LENGTHS if c["id"] == opts["clip_length"])
+            n_blocks = len(llm.get_list_of_blocks(len(chunks), 450, 10))
+            if again:
+                n_blocks = len(again)
+            par = governor.workers_for("llm", limit=1 if opts["provider"] == "ollama" else n_blocks)
+            used = llm.new_usage()
+            missed: list[dict] = []
+            t_an = time.time()
+            try:
+                segments = llm.find_segments(
+                    opts["provider"], chunks, duration, length["min"], length["max"], 450, 10,
+                    on_block=lambda n, total: _progress(
+                        jid, "analyze", f"Finding the best moments ({n}/{total} sections read)", n / total),
+                    model=opts.get("model"), effort=opts.get("effort"), usage=used, workers=par,
+                    video_type=opts.get("video_type", "other"), note=opts.get("video_note", ""),
+                    only=again, skipped=missed)
+            except llm.LLMError as exc:
+                if not again:
+                    raise
+                segments, missed = [], job["skipped"]                 # still no answer: keep the clips we have
+                _set(jid, ai_note=str(exc)[:300])
+            finally:
+                _add_usage(jid, used)
+            if used["requests"] and not missed and not llm.is_mock():
+                estimate.record(f"analyze:{opts['provider']}:{opts.get('model') or ''}:{opts.get('effort') or ''}",
+                                (time.time() - t_an) / max(1, math.ceil(n_blocks / par)))
+            if again:
+                segments = [x for x in segments if not any(llm._overlap(x, c) > 0.5 for c in job["clips"])]
+            elif limit:
+                segments = segments[:1]
+            if not segments and not job["clips"]:
+                raise RuntimeError("The AI did not find any clips that meet the criteria. "
+                                   + ("It also gave no answer for part of the video, so Retry may help."
+                                      if missed else "Try a different clip length or a longer video, then Retry."))
+
+            def add(j):
+                j["skipped"] = missed
+                for seg in segments:
+                    cid = f"c{j['next_clip']}"
+                    j["next_clip"] += 1
+                    j["clips"].append({**_new_clip(cid, seg["name"], seg["start"], seg["end"], opts["format"]),
+                                       "title_pending": True})
+            mutate(jid, add)
+            # the real clips are known now: sharpen the estimate for titles and rendering
+            c = _clock[jid]
+            new = _plan(jid)["est"]
+            c["est"]["stages"]["titles"]["est"] = estimate.estimate(
+                src["duration"], opts, clips=[x for x in get(jid)["clips"] if x.get("title_pending")])["stages"]["titles"]["est"]
+            c["est"]["stages"]["render"] = new["stages"]["render"]
+            c["est"]["total"] = sum(v["est"] for v in c["est"]["stages"].values())
+
+        # 3. titles (the AI requests are independent, so they can run side by side). Every clip remembers whether
+        #    its title is still to be written, so Retry and Resume pick up exactly the missing ones.
+        job = get(jid)
+        todo = [c for c in job["clips"] if c.get("title_pending")]
+        if todo:
+            title_par = governor.workers_for("llm", limit=1 if opts["provider"] == "ollama" else len(todo))
+            used = llm.new_usage()
+            counter = [0]
+            failed: list[str] = []
+            count_lock = threading.Lock()
+            _progress(jid, "titles", f"Writing titles (0/{len(todo)})", 0.0)
+            t_ti = time.time()
+
+            def write_title(c):
+                title = None
+                try:
+                    title = llm.make_title(opts["provider"], _clip_text(_clip_words(jid, c), c["start"], c["end"]), c["name"],
+                                           opts.get("model"), used, opts.get("video_type", "other"), opts.get("video_note", ""))
+                except llm.LLMError as exc:
+                    if exc.fatal and not had_videos:
+                        raise                 # bad key or no balance: stop here, so it can be fixed before anything is rendered
+                    log.warning("no title for clip %s: %s", c["id"], exc)
+                    failed.append(str(exc)[:300])
+
+                def store(j):
+                    x = _clip(j, c["id"])
+                    if x.get("title_pending"):            # not renamed by hand meanwhile
+                        x.update(title=title, title_pending=False)
+                        if x["version"] and title_on(j, x) and x["format"] != "creator":
+                            x.update(status="queued", stale=True)      # the finished video shows the old name
+                if title:
+                    try:
+                        mutate(jid, store)
+                    except KeyError:
+                        pass                              # deleted while its title was being written
+                with count_lock:
+                    counter[0] += 1
+                    n = counter[0]
+                _progress(jid, "titles", f"Writing titles ({n}/{len(todo)})", n / len(todo))
+            try:
+                _pmap(write_title, todo, title_par)
+            finally:
+                _add_usage(jid, used)
+            if failed:
+                _set(jid, ai_note=failed[0])
+            elif used["requests"] and not llm.is_mock():
+                estimate.record(f"titles:{opts['provider']}",
+                                (time.time() - t_ti) / max(1, math.ceil(len(todo) / title_par)))
+
+        # 4. render (several at once if this machine has the room: the governor decides)
+        job = get(jid)
+        todo = [c for c in job["clips"] if c["status"] != "ready"]
+        if todo:
+            n = len(todo)
+            fracs = {c["id"]: 0.0 for c in todo}
+            lock = threading.Lock()
+            t_rn = time.time()
+
+            def on_clip_frac(cid: str, f: float) -> None:
+                with lock:
+                    fracs[cid] = f
+                    total = sum(fracs.values()) / n
+                    finished = sum(1 for v in fracs.values() if v >= 0.999)
+                running = sum(1 for v in fracs.values() if 0 < v < 0.999)
+                note = f"Rendering clips ({finished} of {n} done)" + (f", {running} at once" if running > 1 else "")
+                _progress(jid, "render", note, total)
+
+            _progress(jid, "render", f"Rendering clips (0 of {n} done)", 0.0)
+
+            def one(c: dict) -> None:
+                _render_clip(jid, c["id"], on_frac=lambda f: on_clip_frac(c["id"], f))
+                on_clip_frac(c["id"], 1.0)                # also when it was cancelled or deleted: nothing left to wait for
+            _pmap(one, todo, governor.workers_for("render", limit=n))
+            ready = [c for c in get(jid)["clips"] if c["id"] in fracs and c["status"] == "ready"]
+            if len(ready) == n and not cancel.job_cancelled():
+                secs = sum(c["end"] - c["start"] for c in ready) + (2.0 * n if opts.get("outro") else 0.0)
+                estimate.record(f"render:{opts['format']}" + (":better" if opts.get("enhance", "better") == "better" else ""), max(0.01, (time.time() - t_rn - 2 * n)) / max(1.0, secs))
+        _set(jid, status="ready", stage="render", message="Done", progress=1.0,
+             eta={"remaining": 0, "stages": {}, "learned": True})
+        _clock.pop(jid, None)
+    except cancel.Cancelled:
+        _clock.pop(jid, None)
+        _finish_cancel(jid)
+        raise
+    except Exception as exc:  # surface everything to the UI
+        log.error("pipeline failed: %s", traceback.format_exc())
+        _clock.pop(jid, None)
+        try:
+            _set(jid, status="error", error=str(exc) or exc.__class__.__name__, message="Stopped")
+        except KeyError:
+            pass                              # the project was deleted while it was running
+
+
+KEEP = object()   # "leave this setting alone" marker for edit_clip
+
+
+def title_on(job: dict, clip: dict) -> bool:
+    """Whether this clip shows its title: its own switch if set, otherwise the project's."""
+    own = clip.get("show_title")
+    return job["options"].get("show_title", True) if own is None else bool(own)
+
+
+def captions_on(job: dict, clip: dict) -> bool:
+    """Whether this clip shows captions: its own switch if set, otherwise the project's."""
+    own = clip.get("captions")
+    return job["options"].get("captions", True) if own is None else bool(own)
+
+
+def crop_keys_for(clip: dict) -> list[dict]:
+    """Where the portrait window sits during this clip ([] = the plain centred crop)."""
+    c = clip.get("crop")
+    return [] if not c or c.get("mode") == "center" else list(c.get("keys") or [])
+
+
+def _needs_tracking(job: dict, clip: dict, fmt: str | None = None) -> bool:
+    """Should the speaker be looked for before this clip is rendered or previewed (in design `fmt`)?"""
+    if (fmt or clip["format"]) not in render.CROPPING:
+        return False
+    c = clip.get("crop")
+    if c is None:
+        return bool(job["options"].get("follow", True)) and tracking.any_available()
+    return c.get("mode") == "auto" and c.get("range") != [clip["start"], clip["end"]]
+
+
+def _source_info(job: dict, jid: str | None = None) -> dict:
+    src = job["source"]
+    fps = src.get("fps")
+    if not fps and jid:                          # projects made before the frame rate was stored
+        try:
+            fps = probe(job_dir(jid) / src["file"]).get("fps")
+        except Exception:
+            fps = None
+    return {"width": src["width"], "height": src["height"], "has_audio": src["has_audio"], "fps": fps or 30.0}
+
+
+def ensure_crop(jid: str, cid: str, *, fmt: str | None = None, govern: bool = False, on_progress=None,
+                threads: int | None = None) -> None:
+    """Find the speaker for this clip if that is wanted and not done yet, and keep the result on the clip.
+    Never fails the clip: when tracking cannot run the clip is simply cropped in the middle."""
+    with _crop_locks.setdefault((jid, cid), threading.Lock()):
+        job = get(jid)
+        clip = _clip(job, cid)
+        if not _needs_tracking(job, clip, fmt):
+            return
+        rng = [clip["start"], clip["end"]]
+        engine = None
+        try:
+            engine = tracking.choose_engine(os.environ.get("CHOPSCENE_TRACKER"))
+            args = (str(job_dir(jid) / job["source"]["file"]), _source_info(job), clip["start"], clip["end"], engine)
+            if govern:
+                with governor.slot("render") as t:
+                    res = tracking.analyse(*args, on_progress=on_progress, threads=t, keep_samples=False)
+            else:
+                res = tracking.analyse(*args, on_progress=on_progress, threads=threads, keep_samples=False)
+            crop = {"mode": "auto", "engine": engine, "keys": res["keys"], "range": rng, "seconds": res["seconds"]}
+        except cancel.Cancelled:
+            raise
+        except Exception as exc:
+            log.warning("speaker tracking failed: %s", exc)
+            crop = {"mode": "auto", "engine": engine, "keys": [], "range": rng, "error": str(exc)[:200]}
+        mutate(jid, lambda j: _clip(j, cid).update(crop=crop))
+
+
+def ai_plan(jid: str, cid: str, fmt: str | None = None) -> dict:
+    """Would AI upscaling help this clip in this design, and how long would it take on this computer?"""
+    job = get(jid)
+    clip = _clip(job, cid)
+    p = upscale.plan(_source_info(job, jid), fmt or clip["format"], clip["end"] - clip["start"], render.CROPPING)
+    p.update(upscale.memory())
+    p["cached"] = bool(clip.get("ai") and (job_dir(jid) / "clips" / upscale.cache_name(cid)).exists())
+    return p
+
+
+def _ai_key(job: dict, clip: dict, reg: dict, scale: int, model: str, keys: list[dict]) -> str:
+    payload = ["frames-2", job["source"]["file"], round(clip["start"], 2), round(clip["end"], 2), reg["kind"], reg["w"], reg["h"],
+               scale, model, keys if reg["kind"] == "window" else None]
+    return hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def ensure_enlarged(jid: str, cid: str, on_progress=None) -> dict | None:
+    """The AI-enlarged picture for this clip: {"path","width","height"}, or None when it is not wanted, not possible
+    or failed (the clip is then rendered the normal way and the reason is kept on the clip as `ai_error`)."""
+    job = get(jid)
+    clip = _clip(job, cid)
+    path = job_dir(jid) / "clips" / upscale.cache_name(cid)
+    if not clip.get("ai_upscale"):
+        path.unlink(missing_ok=True)
+        return None
+    info = _source_info(job, jid)
+    p = upscale.plan(info, clip["format"], clip["end"] - clip["start"], render.CROPPING)
+    why = None
+    if not p["installed"]:
+        why = "The AI upscaler is not installed."
+    elif not p["useful"]:
+        why = p.get("reason")
+    if why:
+        mutate(jid, lambda j: _clip(j, cid).update(ai_error=why))
+        return None
+    reg, scale, model = p["region"], p["scale"], p["model"]
+    keys = crop_keys_for(clip) if reg["kind"] == "window" else []
+    key = _ai_key(job, clip, reg, scale, model, keys)
+    ai = clip.get("ai")
+    if ai and ai.get("key") == key and path.exists():
+        return {"path": str(path), "width": ai["width"], "height": ai["height"]}
+    try:
+        _set_clip(jid, cid, message="Waiting for the AI upscaler")
+        with governor.slot("upscale"):
+            # our own other work may be using the memory: that is worth waiting for. Memory used by other programs is not.
+            if not governor.wait_for_ram(upscale.min_free_bytes(), own=1,
+                                         on_wait=lambda: _set_clip(jid, cid, message="Waiting for free memory")):
+                m = upscale.memory()
+                raise upscale.UpscaleError(
+                    f"Only {m['ram_free_gb']} GB of memory was free and AI upscaling needs {m['ram_need_gb']:g} GB, so the "
+                    "normal picture was used. Close some programs, then render this clip again.")
+            _set_clip(jid, cid, message="AI upscaling")
+            t0 = time.time()
+            res = upscale.upscale_region(
+                src=str(job_dir(jid) / job["source"]["file"]), info=info, start=clip["start"], end=clip["end"], reg=reg,
+                scale=scale, model=model, keys=keys, out_path=path, workdir=job_dir(jid) / "clips",
+                on_progress=on_progress,
+                window_expr=lambda c0, cdur: render.window_expr_for(info, keys, c0, cdur, info["width"], reg["w"]))
+        took = time.time() - t0
+        mp = reg["w"] * reg["h"] / 1e6
+        frames = max(1.0, (clip["end"] - clip["start"]) * res["fps"])
+        if took > 8:
+            estimate.record(f"upscale:{model}", took / (frames * mp))
+        mutate(jid, lambda j: _clip(j, cid).update(ai={"key": key, "width": res["width"], "height": res["height"],
+                                                       "seconds": round(took)}, ai_error=None))
+        return {"path": str(path), "width": res["width"], "height": res["height"]}
+    except Exception as exc:          # whatever went wrong (full disk, ffmpeg, driver): the normal picture is always possible
+        log.warning("AI upscale failed: %s", exc)
+        _unlink(path)
+        mutate(jid, lambda j: _clip(j, cid).update(ai=None, ai_error=str(exc)[:300]))
+        return None
+
+
+def _unlink(path: Path) -> None:
+    """Remove a file that is only in the way; a program still holding it open is not a reason to fail."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.info("could not remove %s: %s", path.name, exc)
+
+
+def _prepare_ai(jid: str, cid: str, on_progress) -> tuple[dict | None, float, dict]:
+    """The AI part of a render. It runs BEFORE the render permit is taken, with a permit of its own: holding a render
+    permit while waiting for the upscaler could wait for itself forever when memory is short, and kept other clips waiting.
+    Returns the enlarged picture (or None), its share of the progress bar, and the settings it was made for."""
+    _set_clip(jid, cid, status="rendering", message="Preparing", progress=0.0, error=None)
+    job = get(jid)
+    if _needs_tracking(job, _clip(job, cid)):
+        _set_clip(jid, cid, message="Finding the speaker")
+        ensure_crop(jid, cid, govern=True)
+        cancel.check()
+    clip = _clip(get(jid), cid)
+    share = 0.0
+    try:
+        pl = ai_plan(jid, cid)
+        if pl["useful"]:
+            secs = pl["seconds"] or 600
+            share = min(0.95, secs / (secs + 0.7 * (clip["end"] - clip["start"])))
+    except KeyError:
+        raise
+    except Exception as exc:
+        log.warning("AI plan failed: %s", exc)
+    enlarged = ensure_enlarged(jid, cid, on_progress=lambda f: on_progress(f * share))
+    cancel.check()
+    return enlarged, share, {k: clip.get(k) for k in ("start", "end", "format", "crop")}
+
+
+def _new_clip(cid: str, name: str, start: float, end: float, fmt: str, title: str | None = None) -> dict:
+    return {"id": cid, "name": name, "title": title or name, "start": round(start, 2), "end": round(end, 2),
+            "format": fmt, "status": "queued", "error": None, "message": "", "progress": 0.0,
+            "version": 0, "custom_words": None, "custom_range": None, "title_pending": False, "stale": False, "show_title": None, "captions": None, "crop": None,
+            "ai_upscale": False, "ai": None}
+
+
+# --------------------------------------------------------------------------- #
+# rendering a single clip
+# --------------------------------------------------------------------------- #
+def _revert_clip(c: dict) -> None:
+    """A cancelled render: keep the previous video if there is one, else mark it cancelled."""
+    if c.get("version"):
+        c["status"], c["error"] = "ready", None   # the old video is still there (and flagged "stale")
+    else:
+        c["status"], c["error"] = "error", "Cancelled"
+    c["message"], c["progress"] = "", 0.0
+
+
+def _finish_cancel(jid: str) -> None:
+    """Called by the pipeline when it stops because of Cancel."""
+    def apply(j):
+        j["status"], j["message"], j["error"] = "cancelled", "Cancelled", None
+        for c in j["clips"]:
+            if c["status"] in ("queued", "rendering"):
+                _revert_clip(c)
+    try:
+        mutate(jid, apply)
+    except KeyError:
+        return
+    for f in (job_dir(jid) / "clips").glob("*.tmp.mp4"):
+        f.unlink(missing_ok=True)
+
+
+def cancel_job(jid: str) -> bool:
+    """Stop whatever is running or queued for this project. Returns False if nothing was active."""
+    job = get(jid)
+    active = job["status"] in ("queued", "running") or any(c["status"] in ("queued", "rendering") for c in job["clips"])
+    if not active:
+        return False
+    cancel.request(jid)
+
+    def apply(j):
+        if j["status"] in ("queued", "running"):
+            j["message"] = "Cancelling…"
+        for c in j["clips"]:
+            if c["status"] == "queued" or (c["status"] == "rendering" and not c.get("progress")):
+                _revert_clip(c)
+    mutate(jid, apply)
+    return True
+
+
+def cancel_clip(jid: str, cid: str) -> bool:
+    """Stop one clip's render (or its place in the queue) without touching the rest of the project."""
+    clip = _clip(get(jid), cid)
+    if clip["status"] not in ("queued", "rendering"):
+        return False
+    cancel.request_clip(jid, cid)
+
+    def apply(j):
+        c = _clip(j, cid)
+        if c["status"] == "queued":
+            _revert_clip(c)            # not started yet: it will be skipped when its turn comes
+        else:
+            c["message"] = "Cancelling…"
+    mutate(jid, apply)
+    return True
+
+
+def _render_clip(jid: str, cid: str, on_frac=None, queued: bool = False) -> None:
+    try:
+        job = get(jid)
+        clip = _clip(job, cid)
+    except KeyError:
+        return  # project or clip was deleted while waiting
+    if queued and clip["status"] != "queued":
+        return  # cancelled (or superseded) while waiting in the queue
+    cdir = job_dir(jid) / "clips"
+    out = cdir / f"{cid}.tmp.mp4"
+
+    try:
+        cancel.bind_clip(cid)
+        cancel.check()
+        with _clip_locks.setdefault((jid, cid), threading.Lock()):       # never two renders of the same clip at once
+            cancel.check()
+
+            def on_progress(f: float) -> None:
+                _set_clip(jid, cid, progress=round(f, 3))
+                if on_frac:
+                    on_frac(f)
+
+            enlarged, ai_share, made_for = None, 0.0, None
+            if _clip(get(jid), cid).get("ai_upscale"):
+                enlarged, ai_share, made_for = _prepare_ai(jid, cid, on_progress)
+            # wait until the Resource Governor says this computer has room for another render
+            with governor.slot("render", on_wait=lambda: _set_clip(jid, cid, message="Waiting for free resources")) as threads:
+                cancel.check()
+                job = get(jid)                                            # re-read: the clip may have been edited meanwhile
+                clip = _clip(job, cid)
+                opts, src = job["options"], job["source"]
+                cdir.mkdir(exist_ok=True)
+                _set_clip(jid, cid, status="rendering", message="Rendering", progress=round(ai_share, 3) if enlarged else 0.0,
+                          error=None)
+                if enlarged:
+                    clip = {**clip, **made_for}      # the enlarged picture belongs to these settings; a newer edit renders again after this
+                elif _needs_tracking(job, clip):
+                    _set_clip(jid, cid, message="Finding the speaker")
+                    ensure_crop(jid, cid, threads=threads)
+                    cancel.check()
+                    _set_clip(jid, cid, message="Rendering")
+                    job = get(jid)
+                    clip = _clip(job, cid)
+                if not clip.get("ai_upscale") and not enlarged:
+                    _unlink(cdir / upscale.cache_name(cid))                   # switched off: free the disk space
+                    if clip.get("ai") or clip.get("ai_error"):
+                        mutate(jid, lambda j: _clip(j, cid).update(ai=None, ai_error=None))
+                words = _clip_words(jid, clip)
+                render.render_clip(
+                    src=str(job_dir(jid) / src["file"]),
+                    info={"width": src["width"], "height": src["height"], "has_audio": src["has_audio"]},
+                    start=clip["start"], end=clip["end"], title=clip["title"], words=words, fmt=clip["format"],
+                    captions=captions_on(job, clip), show_title=title_on(job, clip),
+                    outro=opts.get("outro", False), out_path=out, workdir=cdir, clip_id=cid,
+                    on_progress=(lambda f: on_progress(ai_share + f * (1 - ai_share))) if enlarged else on_progress,
+                    threads=threads, crop_keys=crop_keys_for(clip), enhance=opts.get("enhance", "better"),
+                    enlarged=enlarged)
+                out.replace(cdir / f"{cid}.mp4")
+                render.make_thumb(cdir / f"{cid}.mp4", cdir / f"{cid}.jpg",
+                                  at=min(1.5, max(0.3, (clip["end"] - clip["start"]) / 3)))
+                mutate(jid, lambda j: _clip(j, cid).update(status="ready", message="", progress=1.0, stale=False,
+                                                            version=_clip(j, cid)["version"] + 1))
+    except cancel.Cancelled:
+        _unlink(out)
+        try:
+            mutate(jid, lambda j: _revert_clip(_clip(j, cid)))
+        except KeyError:
+            pass
+        if cancel.job_cancelled():
+            raise          # the whole project was cancelled: unwind the pipeline
+        # only this clip was cancelled: carry on with the rest
+    except Exception as exc:
+        _unlink(out)
+        try:
+            _set_clip(jid, cid, status="error", error=str(exc)[:600], message="")
+            log.error("render failed: %s", traceback.format_exc())
+        except KeyError:
+            pass               # the clip (or the project) was deleted while it was being made: nothing to report
+    finally:
+        cancel.bind_clip(None)
+        _sweep_clip(jid, cid)
+
+
+def _submit_render(jid: str, cid: str) -> None:
+    """Queue one clip's render. Renders from edits can run side by side, within what the governor allows."""
+    cancel.clear(jid)
+
+    def run() -> None:
+        cancel.bind(jid)
+        try:
+            _render_clip(jid, cid, None, True)
+        except cancel.Cancelled:
+            pass
+        finally:
+            cancel.bind(None)
+            _sweep_job(jid)
+    _render_pool.submit(run)
+
+
+def queue_render(jid: str, cid: str) -> None:
+    cancel.clear_clip(jid, cid)
+    _set_clip(jid, cid, status="queued", message="Waiting", error=None, progress=0.0, stale=True)
+    _submit_render(jid, cid)
+
+
+# --------------------------------------------------------------------------- #
+# manual edits
+# --------------------------------------------------------------------------- #
+def _validate_range(job: dict, start: float, end: float) -> None:
+    dur = job["source"]["duration"]
+    if start < 0 or end > dur + 0.01:
+        raise ValueError(f"Times must be inside the video (0 to {dur:.1f} s).")
+    if end - start < 3:
+        raise ValueError("A clip needs to be at least 3 seconds long.")
+    if end - start > 600:
+        raise ValueError("A clip can be at most 10 minutes long.")
+
+
+def edit_clip(jid: str, cid: str, *, start: float | None = None, end: float | None = None,
+              title: str | None = None, fmt: str | None = None, show_title=KEEP, captions=KEEP, crop=KEEP,
+              ai_upscale=KEEP) -> None:
+    job = get(jid)
+    clip = _clip(job, cid)
+    s = clip["start"] if start is None else float(start)
+    e = clip["end"] if end is None else float(end)
+    _validate_range(job, s, e)
+    if fmt is not None and fmt not in render.BUILDERS:
+        raise ValueError("Unknown format.")
+    crop_value = KEEP
+    if crop is not KEEP and crop is not None:
+        crop_value = _crop_value(job, str(crop.get("mode")), crop.get("keys"), crop.get("engine"), [round(s, 2), round(e, 2)])
+
+    def apply(j):
+        c = _clip(j, cid)
+        c["start"], c["end"] = round(s, 2), round(e, 2)
+        if title is not None:
+            if title.strip()[:120] != c["title"]:
+                c["title_pending"] = False       # named by hand: the AI no longer has to
+            c["title"] = title.strip()[:120]
+        if fmt is not None:
+            c["format"] = fmt
+        if show_title is not KEEP:
+            c["show_title"] = show_title
+        if captions is not KEEP:
+            c["captions"] = captions
+        if crop_value is not KEEP:
+            c["crop"] = crop_value
+        if ai_upscale is not KEEP:
+            c["ai_upscale"] = bool(ai_upscale)
+            c["ai_error"] = None
+    mutate(jid, apply)
+    queue_render(jid, cid)
+
+
+def add_clip(jid: str, start: float, end: float, title: str | None) -> dict:
+    job = get(jid)
+    _validate_range(job, start, end)
+
+    made: list[str] = []
+
+    def add(j):
+        cid = f"c{j['next_clip']}"
+        j["next_clip"] += 1
+        text = _clip_text(_words(jid), start, end)
+        auto = " ".join(text.split()[:6]).strip(" .,") or "New clip"
+        j["clips"].append(_new_clip(cid, "Manual clip", start, end, j["options"]["format"], (title or auto)))
+        made.append(cid)
+    mutate(jid, add)
+    queue_render(jid, made[0])
+    return {"id": made[0]}
+
+
+def delete_clip(jid: str, cid: str) -> None:
+    """Remove a clip at any time. If it is being made right now, that work is stopped and tidies up after itself."""
+    cancel.request_clip(jid, cid)             # clip ids are never used twice, so this can stay set
+    mutate(jid, lambda j: j.update(clips=[c for c in j["clips"] if c["id"] != cid]))
+    _remove_clip_files(jid, cid)
+
+
+def _remove_clip_files(jid: str, cid: str) -> None:
+    cdir = job_dir(jid) / "clips"
+    for f in [*cdir.glob(f"{cid}.*"), cdir / f"{cid}_raw.mp4", cdir / upscale.cache_name(cid)]:
+        _unlink(f)
+
+
+def _sweep_clip(jid: str, cid: str) -> None:
+    """Called when work on a clip ends: if the clip was deleted meanwhile, remove what that work left behind."""
+    with _lock:
+        job = _jobs.get(jid)
+        gone = job is not None and not any(c["id"] == cid for c in job["clips"])
+    if gone:
+        _remove_clip_files(jid, cid)
+        _clip_locks.pop((jid, cid), None)
+        _crop_locks.pop((jid, cid), None)
+
+
+def _revert_after_cancel(jid: str, cid: str) -> None:
+    try:
+        mutate(jid, lambda j: _revert_clip(_clip(j, cid)))
+    except KeyError:
+        pass
+
+
+def regenerate_title(jid: str, cid: str) -> None:
+    job = get(jid)
+    clip = _clip(job, cid)
+    opts = job["options"]
+
+    def task():
+        try:
+            if _clip(get(jid), cid)["status"] != "queued":
+                return  # cancelled while waiting
+            cancel.bind_clip(cid)
+            _set_clip(jid, cid, status="rendering", message="Writing a new title", progress=0.0)
+            words = _clip_words(jid, clip)
+            used = llm.new_usage()
+            try:
+                title = llm.make_title(opts["provider"], _clip_text(words, clip["start"], clip["end"]), clip["title"],
+                                       opts.get("model"), used, opts.get("video_type", "other"), opts.get("video_note", ""))
+            finally:
+                _add_usage(jid, used)
+            _set_clip(jid, cid, title=title, title_pending=False, stale=True)
+            _render_clip(jid, cid)
+        except cancel.Cancelled:
+            _revert_after_cancel(jid, cid)
+            if cancel.job_cancelled():
+                raise
+        except KeyError:
+            return
+        except Exception as exc:
+            _set_clip(jid, cid, status="error", error=str(exc)[:600], message="")
+        finally:
+            cancel.bind_clip(None)
+    cancel.clear_clip(jid, cid)
+    _set_clip(jid, cid, status="queued", message="Waiting", error=None)
+    _submit(jid, task)
+
+
+def resubtitle(jid: str, cid: str, model: str, language: str = "en") -> None:
+    if model not in {m["id"] for m in config.WHISPER_MODELS}:
+        raise ValueError("Unknown Whisper model.")
+    job = get(jid)
+    clip = _clip(job, cid)
+    source = job_dir(jid) / job["source"]["file"]
+
+    def task():
+        try:
+            if _clip(get(jid), cid)["status"] != "queued":
+                return  # cancelled while waiting
+            cancel.bind_clip(cid)
+            _set_clip(jid, cid, status="rendering", message=f"Re-transcribing with {model}", progress=0.0)
+            audio = job_dir(jid) / f"{cid}_resub.wav"
+            transcribe.extract_audio(source, audio, start=clip["start"], duration=clip["end"] - clip["start"])
+            words = transcribe.transcribe_words(
+                audio, model, None if language == "auto" else "en",
+                on_progress=lambda f: _set_clip(jid, cid, progress=round(f * 0.5, 3)))
+            audio.unlink(missing_ok=True)
+            transcribe.release_if_tight()
+            absolute = [{"w": w["w"], "s": round(w["s"] + clip["start"], 3), "e": round(w["e"] + clip["start"], 3)} for w in words]
+            _set_clip(jid, cid, custom_words=absolute, custom_range=[clip["start"], clip["end"]], stale=True)
+            _render_clip(jid, cid)
+        except cancel.Cancelled:
+            (job_dir(jid) / f"{cid}_resub.wav").unlink(missing_ok=True)
+            _revert_after_cancel(jid, cid)
+            if cancel.job_cancelled():
+                raise
+        except KeyError:
+            return
+        except Exception as exc:
+            log.error("resubtitle failed: %s", traceback.format_exc())
+            _set_clip(jid, cid, status="error", error=str(exc)[:600], message="")
+        finally:
+            cancel.bind_clip(None)
+    cancel.clear_clip(jid, cid)
+    _set_clip(jid, cid, status="queued", message="Waiting", error=None)
+    _submit(jid, task)
+
+
+def restyle(jid: str, *, fmt: str | None, captions: bool | None, show_title: bool | None, outro: bool | None) -> None:
+    if fmt is not None and fmt not in render.BUILDERS:
+        raise ValueError("Unknown format.")
+
+    def apply(j):
+        o = j["options"]
+        if fmt is not None:
+            o["format"] = fmt
+            for c in j["clips"]:
+                c["format"] = fmt
+        if captions is not None:
+            o["captions"] = captions
+            for c in j["clips"]:
+                c["captions"] = None        # "apply to all" wins over per-clip switches
+        if show_title is not None:
+            o["show_title"] = show_title
+            for c in j["clips"]:
+                c["show_title"] = None      # "apply to all" wins over per-clip switches
+        if outro is not None:
+            o["outro"] = outro
+    mutate(jid, apply)
+    for c in get(jid)["clips"]:
+        queue_render(jid, c["id"])
+
+
+# --------------------------------------------------------------------------- #
+# framing: where the portrait window sits
+# --------------------------------------------------------------------------- #
+def _clean_keys(job: dict, keys: list) -> list[dict]:
+    dur = job["source"]["duration"]
+    if len(keys) > 300:
+        raise ValueError("Too many framing points.")
+    out = []
+    for k in keys:
+        try:
+            t, x, g = float(k["t"]), float(k["x"]), float(k.get("g", 0.0))
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("A framing point is not valid.")
+        if not (0 <= t <= dur + 0.01 and 0 <= x <= 1 and 0 <= g <= 5):
+            raise ValueError("A framing point is outside the video or the picture.")
+        out.append({"t": round(t, 3), "x": round(x, 4), "g": round(g, 2)})
+    return sorted(out, key=lambda k: k["t"])
+
+
+def _crop_value(job: dict, mode: str, keys: list | None, engine: str | None, rng: list[float]) -> dict:
+    if mode not in ("center", "auto", "manual"):
+        raise ValueError("Unknown framing mode.")
+    clean = _clean_keys(job, keys or [])
+    if mode == "manual" and not clean:
+        raise ValueError("Add at least one framing point.")
+    if mode == "center":
+        return {"mode": "center", "keys": []}
+    if mode == "auto":
+        return {"mode": "auto", "engine": engine, "keys": clean, "range": rng if clean else None}
+    return {"mode": "manual", "keys": clean, "range": rng}
+
+
+def set_crop(jid: str, cid: str, mode: str, keys: list | None = None, engine: str | None = None) -> None:
+    """Change how this clip is framed, then render it again.
+    mode: "center" (the middle), "auto" (follow the speaker; keys are found at render time when none are given),
+    "manual" (exactly these keys)."""
+    job = get(jid)
+    clip = _clip(job, cid)
+    value = _crop_value(job, mode, keys, engine, [clip["start"], clip["end"]])
+    mutate(jid, lambda j: _clip(j, cid).update(crop=value))
+    queue_render(jid, cid)
+
+
+def analyse_crop(jid: str, cid: str, engine: str | None = None, start: float | None = None,
+                 end: float | None = None) -> dict:
+    """Look for the speaker in this clip right now and report what was found (nothing is changed or rendered).
+    `start` / `end` let the editor ask about a trim that is not saved yet."""
+    job = get(jid)
+    clip = _clip(job, cid)
+    s = clip["start"] if start is None else float(start)
+    e = clip["end"] if end is None else float(end)
+    _validate_range(job, s, e)
+    eng = tracking.choose_engine(engine or os.environ.get("CHOPSCENE_TRACKER"))
+    with governor.slot("render") as threads:
+        res = tracking.analyse(str(job_dir(jid) / job["source"]["file"]), _source_info(job), s, e,
+                               eng, threads=threads, keep_samples=True)
+    return res
+
+
+def source_frame(jid: str, t: float, width: int = 960) -> Path:
+    """One frame of the source video (for the framing editor), cached on disk."""
+    job = get(jid)
+    t = min(max(0.0, t), max(0.0, job["source"]["duration"] - 0.1))
+    width = min(max(160, int(width)), 1920)
+    fdir = job_dir(jid) / "frames"
+    fdir.mkdir(exist_ok=True)
+    out = fdir / f"f_{int(round(t * 10))}_{width}.jpg"
+    if not out.exists():
+        tmp = fdir / f"{out.stem}.tmp.jpg"
+        render.run_ffmpeg(["-ss", f"{t:.3f}", "-i", str(job_dir(jid) / job["source"]["file"]), "-frames:v", "1",
+                           "-vf", f"scale={width}:-2", "-q:v", "3", str(tmp)])
+        tmp.replace(out)
+        old = sorted(fdir.glob("f_*.jpg"), key=lambda f: f.stat().st_mtime, reverse=True)[300:]
+        for f in old:
+            f.unlink(missing_ok=True)
+    return out
+
+
+_preview_slots = threading.Semaphore(2)   # a preview is one small still: two at a time is light on any computer
+_preview_locks: dict[str, threading.Lock] = {}
+
+
+def preview_path(jid: str, cid: str, fmt: str, start: float | None, end: float | None, title: str | None,
+                 show_title: bool | None = None, captions: bool | None = None, at: float | None = None) -> Path:
+    """A still frame of this clip in design `fmt`, rendered through the real pipeline and cached on disk."""
+    if fmt not in render.BUILDERS:
+        raise ValueError("Unknown format.")
+    job = get(jid)
+    clip = _clip(job, cid)
+    opts, src = job["options"], job["source"]
+    s = clip["start"] if start is None else float(start)
+    e = clip["end"] if end is None else float(end)
+    _validate_range(job, s, e)
+    ttl = clip["title"] if title is None else title.strip()[:120]
+    words = _clip_words(jid, clip)
+    rel = render.rel_words(words, s, e)
+    titled = title_on(job, clip) if show_title is None else show_title
+    subbed = captions_on(job, clip) if captions is None else captions
+    if _needs_tracking(job, clip, fmt):
+        ensure_crop(jid, cid, fmt=fmt, govern=True)          # the first preview of a cropping design finds the speaker
+        job = get(jid)
+        clip = _clip(job, cid)
+    keys = crop_keys_for(clip) if fmt in render.CROPPING else []
+    key = hashlib.sha1(json.dumps([fmt, round(s, 2), round(e, 2), ttl, subbed, titled, rel, src["file"], keys,
+                                   None if at is None else round(at, 2), opts.get("enhance", "better")], sort_keys=True).encode()).hexdigest()[:20]
+    pdir = job_dir(jid) / "previews"
+    pdir.mkdir(exist_ok=True)
+    out = pdir / f"{key}.jpg"
+    if out.exists():
+        return out
+    with _lock:
+        lock = _preview_locks.setdefault(key, threading.Lock())
+    with lock:
+        if out.exists():
+            return out
+        with _preview_slots:
+            tmp = pdir / f"{key}.tmp.jpg"
+            render.render_preview(
+                src=str(job_dir(jid) / src["file"]),
+                info={"width": src["width"], "height": src["height"], "has_audio": src["has_audio"]},
+                start=s, end=e, title=ttl, words=words, fmt=fmt, captions=subbed,
+                show_title=titled, out_path=tmp, workdir=pdir, name=f"pv_{key}", crop_keys=keys, at=at,
+                enhance=opts.get("enhance", "better"))
+            tmp.replace(out)
+            (pdir / f"pv_{key}.ass").unlink(missing_ok=True)
+    olds = sorted(pdir.glob("*.jpg"), key=lambda f: f.stat().st_mtime, reverse=True)[120:]
+    for f in olds:
+        f.unlink(missing_ok=True)
+    return out
+
+
+def raw_clip(jid: str, cid: str) -> Path:
+    job = get(jid)
+    clip = _clip(job, cid)
+    out = job_dir(jid) / "clips" / f"{cid}_raw.mp4"
+    render.raw_cut(str(job_dir(jid) / job["source"]["file"]), clip["start"], clip["end"], out)
+    return out
