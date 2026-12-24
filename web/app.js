@@ -106,10 +106,12 @@ const saveOpts = () => { localStorage.setItem('chopscene.opts', JSON.stringify({
 /* ---------------------------------------------------------------- rail */
 const RAIL_KEY = 'chopscene.rail';
 S.railCollapsed = (() => { try { return localStorage.getItem(RAIL_KEY) === 'collapsed'; } catch { return false; } })();
+const NARROW = matchMedia('(max-width:860px)');          // no room for the full menu: only its icons
 function applyRail() {
   const app = document.querySelector('.app');
-  if (app) app.classList.toggle('collapsed', S.railCollapsed);
+  if (app) app.classList.toggle('collapsed', S.railCollapsed || NARROW.matches);
 }
+NARROW.addEventListener('change', applyRail);
 function toggleRail() {
   S.railCollapsed = !S.railCollapsed;
   try { localStorage.setItem(RAIL_KEY, S.railCollapsed ? 'collapsed' : 'open'); } catch { /* private mode */ }
