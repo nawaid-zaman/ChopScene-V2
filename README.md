@@ -23,18 +23,18 @@ tested with; only yt-dlp may update itself forward, because video sites change o
    transcript already made in step 1, so nothing is transcribed twice.
 5. **Review** every clip in the page. Per clip you can: trim the start or end, edit the title or
    have the AI write a new one, switch the design, set the framing (see below), re-subtitle with a more accurate Whisper model,
-   download the finished or raw cut, or delete it. "Add a clip" cuts any time range you type.
+   have the AI write the text for posting it, download the finished clip, the raw cut or the subtitles, or delete it. "Add a clip" cuts any time range you type.
 
 ## Designs
 
 | Design | Look |
 | --- | --- |
-| Signature | Square frame on a dark canvas, logo + title above, captions below (the v1 look) |
+| Creator Pop (default) | Full screen with big word-by-word highlighted captions |
 | Full Bleed | Video fills the screen, title on top, captions in the lower third |
 | Blur Frame | Uncropped video floating over a blurred copy of itself |
 | Cinema | Letterboxed on black, amber rules, serif captions |
-| Creator Pop | Full screen with big word-by-word highlighted captions |
 | Aurora | Moving gradient backdrop, framed video, pill captions |
+| Signature | Square frame on a dark canvas, logo + title above, captions below (the v1 look) |
 
 Designs are defined in `app/render.py` (`FORMATS` and the `_signature`, `_fullbleed`... builders),
 so adding another is one function.
@@ -82,6 +82,16 @@ Models are in `models/` (YuNet 0.2 MB, MediaPipe face landmarker 3.7 MB).
   `.env` changes the limit. Every downloaded file is checked against a known SHA-256 fingerprint before it is installed.
   The enlarged video is kept next to the clip (so a title change does not redo it) and removed when you switch AI
   off or delete the clip.
+
+## Even sound, post text and subtitle file
+
+* **Even sound** (automatic): every clip is measured and its volume turned up or down once, to -14 LUFS, the level YouTube,
+  TikTok and Instagram use. A limiter catches the peaks. A silent recording is left alone, and one that is almost silent is raised by at
+  most 24 dB. The trailing video is brought to the same level. The raw cut keeps its original sound. (`even_sound` in `app/ffutil.py`)
+* **Post text** (in the clip's edit panel, only when you click **Write post text**): the AI writes a caption and 3 to 5 hashtags to
+  paste next to the video. You can change and copy it; it is not shown in the video. It is one small AI request, with DeepSeek
+  always on Flash. The rules for it are in `app/post.py`.
+* **Subtitles** (in the clip's edit panel, under Download): the words of the clip as an SRT file, for YouTube and video editors.
 
 ## Telling the AI what kind of video it is
 
@@ -152,6 +162,7 @@ The server only listens on this computer and refuses requests that come from oth
 app/main.py        API routes
 app/jobs.py        job store, worker queue, pipeline, clip edits
 app/llm.py         prompts, providers, table parsing
+app/post.py        rules for the post text (caption and hashtags)
 app/download.py    yt-dlp link lookup and download
 app/transcribe.py  Whisper
 app/brand.py       the user's logo and trailing video
@@ -171,7 +182,7 @@ data/              projects and rendered clips (created at runtime)
 
 ```
 ChopSceneEnv\Scripts\python.exe tests\run_tests.py            everything
-ChopSceneEnv\Scripts\python.exe tests\run_tests.py fixes      one suite (fixes, sync, settings, projects, framing, quality, upscale, types)
+ChopSceneEnv\Scripts\python.exe tests\run_tests.py fixes      one suite (fixes, sync, settings, projects, framing, quality, upscale, types, extras)
 ```
 
 They use a stand-in for the AI (`CHOPSCENE_MOCK_LLM=1`, no cost) and their own data folder, so your projects are never touched.
