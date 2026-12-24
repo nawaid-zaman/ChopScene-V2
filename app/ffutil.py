@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import tempfile
 import threading
@@ -14,10 +15,14 @@ from .config import find_binary
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+log = logging.getLogger("chopscene")
+
+
 class FFmpegError(RuntimeError):
     pass
 
 
+UNREADABLE = "This file cannot be read as a video. It may be damaged or not fully copied. Check that it plays, or save it again as an MP4."
 NO_SOUND = "This video has no sound. ChopScene finds clips by listening to what is said, so it needs a video with speech."
 
 
@@ -28,12 +33,13 @@ def probe(path: str | Path) -> dict:
     res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                          errors="replace", creationflags=NO_WINDOW)
     if res.returncode != 0:
-        raise FFmpegError(f"Could not read this file: {res.stderr.strip()[:300]}")
+        log.warning("ffprobe could not read %s: %s", path, res.stderr.strip()[:300])
+        raise FFmpegError(UNREADABLE)
     info = json.loads(res.stdout)
     streams = info.get("streams", [])
     v = next((s for s in streams if s.get("codec_type") == "video"), None)
     if not v:
-        raise FFmpegError("No video stream found in this file.")
+        raise FFmpegError("There is no picture in this file, only sound. Choose a video.")
     has_audio = any(s.get("codec_type") == "audio" for s in streams)
     w, h = int(v["width"]), int(v["height"])
     rot = 0

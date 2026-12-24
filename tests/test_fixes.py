@@ -329,11 +329,14 @@ def _():
 @section("videos that cannot be used are refused in plain words")
 def _():
     from fastapi.testclient import TestClient
-    from app.ffutil import NO_SOUND, run_ffmpeg
+    from app.ffutil import NO_SOUND, UNREADABLE, run_ffmpeg
     web = TestClient(main.app, base_url="http://localhost:8765", raise_server_exceptions=False)
     silent = Path(WORK) / "silent.mp4"
     run_ffmpeg(["-f", "lavfi", "-i", "color=c=green:s=320x180:r=25:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(silent)])
     before = len(jobs.list_jobs())
+    for what, data in {"a damaged video": Path(VIDEO).read_bytes()[:300000], "an empty file": b""}.items():
+        r = web.post("/api/jobs", files={"file": ("x.mp4", data, "video/mp4")})
+        ok(f"{what} is refused without technical words", r.status_code == 400 and r.json()["detail"] == UNREADABLE, r.text[:90])
     r = web.post("/api/jobs", files={"file": ("silent.mp4", silent.read_bytes(), "video/mp4")})
     ok("a video without sound is refused at once", r.status_code == 400 and r.json()["detail"] == NO_SOUND, r.text[:90])
     ok("and leaves no project behind", len(jobs.list_jobs()) == before)
