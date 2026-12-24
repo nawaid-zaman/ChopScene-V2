@@ -1,4 +1,4 @@
-"""The user's own logo and trailing video. They are kept in the data folder, so the ones in assets/ stay as defaults that can be restored."""
+"""The user's own logo and trailing video. They are kept in the data folder, so the trailing video in assets/ stays as a default that can be restored."""
 from __future__ import annotations
 
 import hashlib
@@ -16,25 +16,27 @@ LOGO_BYTES = 10 * MB
 LOGO_SIDE = 8000
 TRAIL_BYTES = 500 * MB
 TRAIL_SECONDS = 60
-DEFAULTS = {"logo": config.ASSETS / "logo.png", "trailing": config.ASSETS / "outro.mp4"}
+DEFAULTS = {"trailing": config.ASSETS / "outro.mp4"}          # there is no default logo: without one the place stays empty
 
 
 # --------------------------------------------------------------------------- #
 # which file is in use: brand/<kind>.txt holds the name of the user's own file, without it the default is used
 # --------------------------------------------------------------------------- #
-def path(kind: str) -> Path:
+def path(kind: str) -> Path | None:
     try:
         own = DIR / Path((DIR / f"{kind}.txt").read_text(encoding="utf-8").strip()).name
         if own.is_file():
             return own
     except OSError:
         pass
-    return DEFAULTS[kind]
+    return DEFAULTS.get(kind)
 
 
 def status(kind: str) -> dict:
     """`v` changes whenever the file does, so nothing old is shown from a cache."""
     f = path(kind)
+    if f is None:
+        return {"custom": False, "available": False, "v": "none"}
     try:
         st = f.stat()
         v = hashlib.sha1(f"{f.name}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()[:10]

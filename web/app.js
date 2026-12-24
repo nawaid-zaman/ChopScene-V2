@@ -1141,7 +1141,7 @@ function brandField(o) {
   const own = h('span', { class: 'ok' });
   const file = h('input', { type: 'file', accept: o.accept, 'data-kind': o.key, style: { display: 'none' } });
   const up = h('button', { class: 'btn ghost sm', onclick: () => file.click() });
-  const reset = h('button', { class: 'btn ghost sm', onclick: () => change({ method: 'DELETE' }, `Default ${o.name} restored`) }, `Use the default ${o.name}`);
+  const reset = h('button', { class: 'btn ghost sm', onclick: () => change({ method: 'DELETE' }, o.resetDone || `Default ${o.name} restored`) }, o.reset || `Use the default ${o.name}`);
   const note = h('span', { class: 'hint', style: { margin: 0 } });
   const paint = () => {
     const st = S.cfg[o.key];
@@ -1170,9 +1170,13 @@ function brandField(o) {
 
 function logoSettingsField() {
   const img = h('img', { alt: 'Logo' });
+  const none = h('span', { class: 'hint', style: { margin: 0 } }, 'No logo yet: its place in the Signature design stays empty');
   return brandField({
-    key: 'logo', name: 'logo', label: 'Logo', url: '/api/logo', view: img, busy: 'Saving…', saved: 'Logo saved',
-    accept: '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp', show: st => { img.src = '/api/logo.png?v=' + st.v; },
+    key: 'logo', name: 'logo', label: 'Logo', url: '/api/logo', view: h('div', {}, img, none), reset: 'Remove the logo', resetDone: 'Logo removed', busy: 'Saving…', saved: 'Logo saved',
+    accept: '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp', show: st => {
+      img.style.display = st.available ? '' : 'none'; none.style.display = st.available ? 'none' : '';
+      if (st.available) img.src = '/api/logo.png?v=' + st.v; else img.removeAttribute('src');
+    },
     hint: 'Shown at the top of the Signature design, on this dark background. A light logo saved as a PNG with a see-through background looks best. Clips you already made keep their old logo until you render them again.',
   });
 }

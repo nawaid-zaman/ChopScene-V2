@@ -138,7 +138,7 @@ already has here come first, then four suggestions with their size. ChopScene do
 ## Your logo and trailing video
 
 **Settings > Logo > Upload a logo** (PNG, JPG or WebP, up to 10 MB). It appears at the top of the Signature design; any shape is
-fitted above the title. It is kept in `data/brand`, and **Use the default logo** brings back `assets/logo.png`.
+fitted above the title. It is kept in `data/brand`. Without a logo that place stays empty; **Remove the logo** takes yours away again.
 
 **Settings > Trailing video** takes a video of up to 60 seconds (500 MB) that plays, with its sound, after the end of a clip.
 Switch it on for a new project under Finishing, for all clips of a project under Design for all, or for one clip in its editor.
@@ -163,7 +163,7 @@ tools/             compare_trackers.py (face engines side by side)
 models/            face models used by tracking
 bin/upscayl/       the optional AI upscaler, created when you download it in Settings
 web/               index.html, styles.css, app.js (no build step)
-assets/            logo.png, outro.mp4 (the default logo and trailing video)
+assets/            outro.mp4 (the default trailing video)
 data/              projects and rendered clips (created at runtime)
 ```
 

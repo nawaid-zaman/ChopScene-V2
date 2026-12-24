@@ -227,7 +227,7 @@ def _check_local_model(opts: dict) -> None:
 @app.get("/api/logo.png")
 def logo_picture():
     path = brand.path("logo")
-    if not path.is_file():
+    if path is None or not path.is_file():
         raise HTTPException(404, "There is no logo.")
     return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-cache"})
 

@@ -23,7 +23,7 @@ YELLOW = "&H0000D4FF"      # #FFD400
 
 FORMATS = [
     {"id": "signature", "name": "Signature",
-     "tagline": "Square frame on a dark canvas with logo, title above and captions below. The original ChopScene look."},
+     "tagline": "Square frame on a dark canvas with your logo, title above and captions below. The original ChopScene look."},
     {"id": "fullbleed", "name": "Full Bleed",
      "tagline": "The video fills the whole screen. Title on top, clean captions in the lower third."},
     {"id": "blurframe", "name": "Blur Frame",
@@ -276,14 +276,17 @@ def _signature(ass, words, title, dur, info, captions):
     title_event(ass, title, dur, t, wrap=34)
     if captions:
         caption_chunks(ass, words, _tags(8, 540, 1650, "Arial", 54, outline=4), max_dur=2.0, max_words=6)
+    logo = brand.path("logo")
     g = [SRC,
          f"color=c=0x131313:s={W}x{H}:r=30[bg]",
          f"[src]{_square_crop(info)},scale=940:940{_flags(info)}{_sharp(info, 940 / max(1, min(info['width'], info['height'])))}[fg]",
-         "[bg][fg]overlay=70:640:shortest=1[t1]",
-         # any shape of logo fits above the title: at most 420 wide and 160 high, centred on the same line
+         f"[bg][fg]overlay=70:640:shortest=1{'[t1]' if logo else '[base]'}"]
+    if not logo:
+        return ";".join(g), []
+    g += [# any shape of logo fits above the title: at most 420 wide and 160 high, centred on the same line
          "[1:v]scale=420:160:force_original_aspect_ratio=decrease[lg]",
          "[t1][lg]overlay=105:'332-floor(h/2)'[base]"]
-    return ";".join(g), [["-i", str(brand.path("logo"))]]
+    return ";".join(g), [["-i", str(logo)]]
 
 
 def _fullbleed(ass, words, title, dur, info, captions):

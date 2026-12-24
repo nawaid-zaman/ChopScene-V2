@@ -19,7 +19,6 @@ assert str(brand.DIR).startswith(str(Path(WORK))), brand.DIR
 web = TestClient(main.app, base_url="http://localhost:8765", raise_server_exceptions=False)
 PASS, FAIL = [], []
 INFO = probe(VIDEO)
-default = (config.ASSETS / "logo.png").read_bytes()
 
 
 def ok(name, cond, extra=""):
@@ -40,14 +39,19 @@ def upload(data, name="logo.png"):
     return web.post("/api/logo", files={"file": (name, data, "image/png")})
 
 
+def logo_place():
+    """The place for the logo in the last Signature frame."""
+    return cv2.imread(str(Path(WORK) / "sig.jpg"))[75:145, 30:185]
+
+
 def green_box():
-    """Where the logo is in a Signature frame, in clip pixels: left, top, right, bottom."""
+    """Where the logo is in a Signature frame, in clip pixels: left, top, right, bottom. None without a logo."""
     out = Path(WORK) / "sig.jpg"
     render.render_preview(src=VIDEO, info=INFO, start=5, end=15, title="A title", words=[], fmt="signature", captions=False,
                           show_title=True, out_path=out, workdir=Path(WORK), name="sig")
     f = cv2.imread(str(out)).astype(int)[:213]                      # above the video
     ys, xs = np.where((f[:, :, 1] > 150) & (f[:, :, 0] < 90) & (f[:, :, 2] < 90))
-    return [int(v) * 3 for v in (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)]
+    return None if not len(xs) else [int(v) * 3 for v in (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)]
 
 
 print("== updates")
@@ -58,7 +62,8 @@ main._started_with = stamp
 
 print("== logo")
 st = web.get("/api/config").json()["logo"]
-ok("starts with the default logo", not st["custom"] and web.get("/api/logo.png").content == default)
+ok("starts without a logo", not st["custom"] and not st["available"] and web.get("/api/logo.png").status_code == 404)
+ok("a clip without a logo has an empty place there", green_box() is None and logo_place().max() < 40, logo_place().max())
 seen = {st["v"]}
 for shape, (w, h) in {"wide": (1200, 230), "square": (600, 600), "tall": (300, 900), "very wide": (3000, 100), "tiny": (40, 20)}.items():
     r = upload(picture(w, h))
@@ -87,8 +92,7 @@ upload(picture(500, 200))
 ok("logos no longer used are removed", len(list(brand.DIR.glob("logo_*.png"))) == 1)
 ok("another website cannot change it", web.post("/api/logo", files={"file": ("l.png", picture(50, 20))}, headers={"Origin": "https://evil.example"}).status_code == 403)
 r = web.delete("/api/logo")
-ok("the default logo comes back", not r.json()["custom"] and web.get("/api/logo.png").content == default)
-ok("the default file was never touched", (config.ASSETS / "logo.png").read_bytes() == default)
+ok("the logo can be removed again", not r.json()["available"] and web.get("/api/logo.png").status_code == 404 and green_box() is None)
 
 print("== trailing video")
 T = Path(WORK) / "t"
