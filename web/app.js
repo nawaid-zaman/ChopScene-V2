@@ -1221,7 +1221,7 @@ function aiSettingsField() {
           h('button', { class: 'btn ghost', disabled: st.test.running || !st.memory_ok, onclick: async () => {
             paint({ ...st, test: { running: true, error: null } });
             try { paint(await api('/api/upscale/test', { method: 'POST' })); } catch (e) { toast(e.message, true); refresh(); } } }, b ? 'Run the speed test again' : 'Run the speed test'),
-          h('button', { class: 'btn ghost danger', onclick: async () => { if (!confirm('Remove the AI upscaler from this computer? Clips already made keep their picture.')) return; try { paint(await api('/api/upscale', { method: 'DELETE' })); } catch (e) { toast(e.message, true); } } }, 'Remove')));
+          h('button', { class: 'btn ghost danger', onclick: async () => { if (!confirm('Uninstall the AI upscaler?\n\nThis deletes the upscaler program and its AI model, not just temporary files. AI upscale will stay off until you download it again (about 5 MB).\n\nYour projects and finished clips are not changed.')) return; try { paint(await api('/api/upscale', { method: 'DELETE' })); } catch (e) { toast(e.message, true); } } }, 'Uninstall AI upscaler')));
       }
     }
     box.replaceChildren(...kids);
