@@ -1,189 +1,199 @@
-# ChopScene v2
+<p align="center"><img src="docs/images/banner.svg" width="100%" alt="ChopScene v2. One long video turns into short vertical clips with captions."></p>
 
-Turn one long video into short vertical clips. Same idea as ChopScene v1, rebuilt as a
-FastAPI back end with a custom web front end.
+<h3 align="center">Turn one long podcast, interview or talk into short vertical clips with titles and captions, ready for TikTok, Reels and Shorts.</h3>
 
-## Run
+<p align="center"><a href="#install"><img src="docs/images/nav-install.svg" width="19.9%" alt="Install"></a><a href="#six-designs"><img src="docs/images/nav-designs.svg" width="19.9%" alt="Designs"></a><a href="#features"><img src="docs/images/nav-features.svg" width="19.9%" alt="Features"></a><a href="#walkthrough"><img src="docs/images/nav-walkthrough.svg" width="19.9%" alt="Walkthrough"></a><a href="#questions"><img src="docs/images/nav-questions.svg" width="19.9%" alt="Questions"></a></p>
 
-Double-click `run.bat` (or run it from a terminal). It creates the virtual environment on
-the first run, starts the server and opens http://localhost:8765.
+<p align="center">
+<img src="https://img.shields.io/badge/Windows-10%20%7C%2011-F5A623?style=flat-square&labelColor=17171A" alt="Windows 10 and 11">
+<img src="https://img.shields.io/badge/Python-3.12%2B-F5A623?style=flat-square&labelColor=17171A" alt="Python 3.12 or newer">
+<img src="https://img.shields.io/badge/AI-DeepSeek%20%7C%20ChatGPT%20%7C%20Ollama-F5A623?style=flat-square&labelColor=17171A" alt="Works with DeepSeek, ChatGPT or Ollama">
+</p>
 
-Needs Python 3.12+ and ffmpeg (`winget install Gyan.FFmpeg`). The package versions in `requirements.txt` are the ones it was
-tested with; only yt-dlp may update itself forward, because video sites change often.
+**You need:** Windows, [Python](https://www.python.org/downloads/) 3.12 or newer, ffmpeg, and an AI: a DeepSeek or ChatGPT key, or the free local AI [Ollama](https://ollama.com).
 
-## How it works
+<a id="which-chopscene-is-for-you"></a>
+<h3><img src="docs/images/title-which-chopscene-is-for-you.svg" width="100%" alt="Which ChopScene is for you?"></h3>
 
-0. **Get the video**: drop a file, or paste a YouTube link (any link yt-dlp supports). For links you pick the
-   download quality; each option shows an estimated size, and 1080p is pre-selected when available.
-1. **Transcribe** the whole video once with Whisper, keeping word-level timestamps.
-2. **Find moments**: the transcript is sent to the AI (DeepSeek, ChatGPT or a local Ollama model)
-   in overlapping blocks, using the same prompts and block logic as v1. Clip length is configurable.
-3. **Title** each clip with the AI.
-4. **Render** each clip in one ffmpeg pass in the design you chose. Captions come from the
-   transcript already made in step 1, so nothing is transcribed twice.
-5. **Review** every clip in the page. Per clip you can: trim the start or end, edit the title or
-   have the AI write a new one, switch the design, set the framing (see below), re-subtitle with a more accurate Whisper model,
-   have the AI write the text for posting it, download the finished clip, the raw cut or the subtitles, or delete it. "Add a clip" cuts any time range you type.
+| | ChopScene v2 (this page) | [ChopScene skill](https://github.com/nawaid-zaman/ChopScene-skills) |
+|---|---|---|
+| **Best if** | you want an app of its own | you already use Claude Code |
+| **Who picks the moments** | DeepSeek, ChatGPT or a local AI | Claude |
+| **API key** | Yes, or none with the local AI | None. It uses your Claude plan. |
 
-## Designs
+<a id="from-long-to-short"></a>
+<h3><img src="docs/images/title-from-long-to-short.svg" width="100%" alt="From long to short"></h3>
 
-| Design | Look |
-| --- | --- |
-| Creator Pop (default) | Full screen with big word-by-word highlighted captions |
-| Full Bleed | Video fills the screen, title on top, captions in the lower third |
-| Blur Frame | Uncropped video floating over a blurred copy of itself |
-| Cinema | Letterboxed on black, amber rules, serif captions |
-| Aurora | Moving gradient backdrop, framed video, pill captions |
-| Signature | Square frame on a dark canvas, logo + title above, captions below (the v1 look) |
+<img src="docs/images/before-after.svg" width="100%" alt="Before: a wide video of two speakers. After: a tall clip that follows the person who is talking, with captions.">
 
-Designs are defined in `app/render.py` (`FORMATS` and the `_signature`, `_fullbleed`... builders),
-so adding another is one function.
+A wide video does not fit a phone. ChopScene finds the parts worth sharing, keeps the speaker in the picture and adds captions.
 
-## Framing and following the speaker
+<a id="how-it-works"></a>
+<h3><img src="docs/images/title-how-it-works.svg" width="100%" alt="How it works"></h3>
 
-Signature, Full Bleed and Creator Pop cut a portrait window out of a landscape video. Where that window sits is the
-clip's **framing**, and it can be:
+<img src="docs/images/how-it-works.svg" width="100%" alt="The steps from a long video to finished clips">
 
-* **Follow the speaker** (default, switch it off per project on the start screen): ChopScene finds the camera cuts,
-  finds the faces, watches the mouths to see who is talking, and keeps that person in frame. The window stays still while
-  the speaker stays put, glides when they move or someone else starts talking, and jumps with the picture at a camera cut.
-* **Centre**: the middle of the picture, as before.
-* **Custom**: in the clip's edit panel, scrub to any moment and drag the window over the picture. Every drag is a point;
-  each point either glides ("Smooth") or jumps ("Jump") to its position. After "Find the speaker" the faces are drawn
-  over the picture (amber = the face being followed), so you can check it and take over by hand where it is wrong.
+1. **Add a video** or paste a YouTube link.
+2. **ChopScene listens** and writes down every word, on your own computer.
+3. **The AI reads the text**, picks the best moments and writes a title for each.
+4. **Your clips are made** in the design you chose. Then you can change anything.
 
-All of it is done by code (`app/tracking.py`); you never have to point at anyone. Two face engines are built in:
-**MediaPipe** (face landmarks; the lip gap tells who talks; faces it misses are filled in by YuNet) and **YuNet** alone
-(a tiny detector; the mouth is read from pixel changes). Settings → Face detector chooses; Auto prefers MediaPipe.
-`tools/compare_trackers.py` runs both on any stretch of any video, prints a table and writes a picture to look at:
+<a id="six-designs"></a>
+<h3><img src="docs/images/title-six-designs.svg" width="100%" alt="Six designs"></h3>
+
+<img src="docs/images/designs.svg" width="100%" alt="The same clip shown in the six designs, one after another">
+
+<img src="docs/images/designs-all.svg" width="100%" alt="All six designs side by side: Creator Pop, Full Bleed, Blur Frame, Cinema, Aurora and Signature">
+
+| Design | What it looks like |
+|---|---|
+| **Creator Pop** (default) | Full screen with big word-by-word captions, no title |
+| **Full Bleed** | The video fills the whole screen, title on top |
+| **Blur Frame** | The whole picture in front of a blurred copy of itself |
+| **Cinema** | Black bars, thin amber lines, elegant captions |
+| **Aurora** | The video in a frame on a slowly moving, colourful background |
+| **Signature** | Square picture on a dark background, your logo and the title above, captions below |
+
+All of them are 1080 × 1920. You can change the design later, for one clip or for all.
+
+<a id="the-post-text-is-written-for-you"></a>
+<h3><img src="docs/images/title-the-post-text-is-written-for-you.svg" width="100%" alt="The post text is written for you"></h3>
+
+<img src="docs/images/post-text.svg" width="100%" alt="ChopScene writes a caption and hashtags for a clip, ready to copy">
+
+Click **Write post text** and the AI writes a caption and hashtags to paste next to your video. Change it as you like and click **Copy**.
+
+<a id="change-anything-afterwards"></a>
+<h3><img src="docs/images/title-change-anything-afterwards.svg" width="100%" alt="Change anything afterwards"></h3>
+
+<img src="docs/images/edit.webp" width="100%" alt="Recording of the Edit panel: changing the title, the length and the design of a clip">
+
+Trim the clip, change the title, choose another design or move the picture. ChopScene makes only that clip again.
+
+<a id="features"></a>
+<h3><img src="docs/images/title-features.svg" width="100%" alt="Features"></h3>
+
+- **Finds the moments for you**, with DeepSeek, ChatGPT or a local AI.
+- **Follows the speaker**, so the person talking stays in the picture.
+- **Captions and titles**, which you can switch off.
+- **Post text** with hashtags, and a **subtitle file** for YouTube and video editors.
+- **YouTube links**, with a choice of quality.
+- **Your own logo and trailing video**, if you want them.
+- **Adapts to your computer.** It does more at once on a strong computer and less on a small one, and shows how long it will take.
+- **Nothing is lost.** Cancel or close it and carry on later.
+
+**Even sound.** Quiet and loud recordings come out at the same level.
+
+<img src="docs/images/even-sound.svg" width="100%" alt="Quiet and loud recordings are brought to the same level">
+
+**AI upscale (optional).** Cleaner edges for blocky videos in 360p or 480p. It does not invent new detail.
+
+<img src="docs/images/ai-upscale.svg" width="100%" alt="A blocky, low-quality picture before, and the same picture with cleaner edges after">
+
+<a id="walkthrough"></a>
+<h3><img src="docs/images/title-walkthrough.svg" width="100%" alt="Walkthrough"></h3>
+
+1. **Start** ChopScene with `run.bat`.
+2. **Choose the AI.** Paste your key in Settings, or use the free local AI.
+3. **Add a video** or paste a YouTube link.
+4. **Choose a design** and a clip length, then click **Create clips**.
+5. **Watch your clips appear.**
+6. Click **Edit** to trim a clip, change its title or design, or write the post text.
+7. **Download** the clip and its subtitles.
+
+<a href="docs/walkthrough.md"><img src="docs/images/step-clips.webp" width="100%" alt="The page with two finished clips"></a>
+
+**[See every step with pictures →](docs/walkthrough.md)**
+
+<a id="questions"></a>
+<h3><img src="docs/images/title-questions.svg" width="100%" alt="Questions"></h3>
+
+<details>
+<summary><b>Is it free?</b></summary>
+
+ChopScene itself costs nothing. With DeepSeek or ChatGPT you pay that company for the AI. With the local AI (Ollama) you pay nothing.
+</details>
+
+<details>
+<summary><b>Do I need an API key?</b></summary>
+
+Only for DeepSeek or ChatGPT. Keys are kept in a file called `.env` on your computer. The local AI needs no key.
+</details>
+
+<details>
+<summary><b>Does my video leave my computer?</b></summary>
+
+No. Only the text of what is said, and your note about the video, go to the AI you chose. With the local AI, those stay on your computer too. The page can be opened only on your own computer.
+</details>
+
+<details>
+<summary><b>How long does it take?</b></summary>
+
+That depends on your computer and the length of the video. ChopScene shows an estimate and gets better at it as it learns how fast your computer is. For a quick try, switch on **Test run**.
+</details>
+
+<details>
+<summary><b>Which languages work?</b></summary>
+
+English is the default. For other languages choose **Auto-detect**. The app itself is in English.
+</details>
+
+<details>
+<summary><b>Does it work on a Mac?</b></summary>
+
+It is made for Windows and has not been tested on a Mac.
+</details>
+
+<details>
+<summary><b>May I use any YouTube video?</b></summary>
+
+Only use videos you have the right to use.
+</details>
+
+<a id="if-something-goes-wrong"></a>
+<h3><img src="docs/images/title-if-something-goes-wrong.svg" width="100%" alt="If something goes wrong"></h3>
+
+<details>
+<summary><b>Show the most common problems</b></summary>
+
+| What you see | What to do |
+|---|---|
+| "Python 3.12 or newer is required" | Install [Python](https://www.python.org/downloads/) and tick **Add python.exe to PATH**. Then start `run.bat` again. |
+| "ffmpeg was not found" | Run `winget install Gyan.FFmpeg` in a terminal, then start ChopScene again. |
+| "No key yet" | Add a key in Settings, or choose **Local (Ollama)**. |
+| The project stopped because of the key or an empty balance | Correct it, then click **Retry**. ChopScene carries on where it stopped. |
+| It is slow | Choose a smaller transcription model and **Standard** video quality. |
+
+More in the [walkthrough](docs/walkthrough.md#if-something-goes-wrong).
+</details>
+
+<a id="for-developers"></a>
+<h3><img src="docs/images/title-for-developers.svg" width="100%" alt="For developers"></h3>
+
+<details>
+<summary><b>How it is built</b></summary>
+
+A FastAPI back end and a plain web page without a build step. Whisper listens, ffmpeg makes the clips. The [technical notes](docs/technical.md) explain the designs, framing, speed, AI prompts, folder layout and tests.
+</details>
+
+<a id="install"></a>
+<h3><img src="docs/images/title-install.svg" width="100%" alt="Install"></h3>
+
+<img src="docs/images/install.svg" width="100%" alt="Installing ChopScene v2 in three steps">
+
+**1. Install Python and ffmpeg.** Get [Python](https://www.python.org/downloads/) 3.12 or newer and tick **Add python.exe to PATH**. Then open a terminal and run:
 
 ```
-ChopSceneEnv\Scripts\python.exe tools\compare_trackers.py "video.mp4" --start 300 --end 360
+winget install Gyan.FFmpeg
 ```
 
-Models are in `models/` (YuNet 0.2 MB, MediaPipe face landmarker 3.7 MB).
+**2. Download ChopScene.** On this page click **Code**, then **Download ZIP**, and unpack it.
 
-## Video quality and AI upscaling
+**3. Double-click `run.bat`.** The first start sets everything up and takes a few minutes. Then the page opens in your browser.
 
-* **Video quality** (start screen): **Better** (default) resizes with a finer filter (Lanczos plus a light sharpen when the
-  picture is stretched), cuts the portrait slice before enlarging it, and encodes at CRF 19 with adaptive quantisation
-  tuned for dark scenes. **Standard** is the quick old setting (CRF 21). Better takes about 1.05x to 1.5x as long and
-  makes files roughly twice as big. Measured on the test videos: a small, real gain in fine texture (beard, hair),
-  not a dramatic one. A slower encoder preset gave almost nothing for much more waiting, so it is not used.
-* **AI upscale** (optional, off by default, per clip, in the clip's edit panel): runs Upscayl Lite on the part of the
-  picture the design uses and renders from that. It is not installed with ChopScene. Settings -> AI upscaling shows the
-  download size (about 5 MB: the `upscayl-bin` program from github.com/upscayl/upscayl-ncnn and the `upscayl-lite-4x`
-  model) and downloads it only when you click. Upscayl is AGPL-3.0 software; it is run as a separate program and is not
-  bundled. A speed test then measures your graphics chip and every clip shows its own time estimate.
-  It makes edges cleaner and blocks less visible; it does not add real detail. It pays off for low-quality sources
-  (360p/480p downloads) where it is quick, and is slow on sharp HD video, where Better already looks as good.
-  It needs **4 GB of free memory**. Below that the switch turns itself off (and back on when memory is free again), and a clip
-  that reaches its turn while memory is short is made with the normal picture and says so. `CHOPSCENE_AI_MIN_FREE_GB=3` in
-  `.env` changes the limit. Every downloaded file is checked against a known SHA-256 fingerprint before it is installed.
-  The enlarged video is kept next to the clip (so a title change does not redo it) and removed when you switch AI
-  off or delete the clip.
+Next: **[the walkthrough](docs/walkthrough.md)**.
 
-## Even sound, post text and subtitle file
+<a id="credits"></a>
+<h3><img src="docs/images/title-credits.svg" width="100%" alt="Credits"></h3>
 
-* **Even sound** (automatic): every clip is measured and its volume turned up or down once, to -14 LUFS, the level YouTube,
-  TikTok and Instagram use. A limiter catches the peaks. A silent recording is left alone, and one that is almost silent is raised by at
-  most 24 dB. The trailing video is brought to the same level. The raw cut keeps its original sound. (`even_sound` in `app/ffutil.py`)
-* **Post text** (in the clip's edit panel, only when you click **Write post text**): the AI writes a caption and 3 to 5 hashtags to
-  paste next to the video. You can change and copy it; it is not shown in the video. It is one small AI request, with DeepSeek
-  always on Flash. The rules for it are in `app/post.py`.
-* **Subtitles** (in the clip's edit panel, under Download): the words of the clip as an SRT file, for YouTube and video editors.
-
-## Telling the AI what kind of video it is
-
-On the New project screen, "What kind of video is it?" takes a type (podcast or interview, lecture, tutorial, story
-or vlog, panel or debate, speech or sermon, or "not sure") and an optional note of up to 300 characters. The type
-adds a short paragraph to the clip-picking prompt (what a good clip looks like for that kind of video and what to
-skip) and a one-line hint to the title prompt; the note is passed along word for word as the uploader's own words.
-With "not sure" and no note, the prompts are exactly what they were before. The type is remembered for your next
-project; the note belongs to one video and is cleared after you start it. The hints live in `VIDEO_TYPES` in
-`app/llm.py`.
-
-The base prompts (`SYSTEM_PROMPT`, `WORK_PROMPT`, `TITLE_PROMPT` in the same file) were rewritten from v1's:
-no Duration column (durations are recomputed anyway), timestamps copied from the subtitle lines, a softer
-"hook" rule, a hard length rule, outros and back-to-back splits of one explanation on the skip list, a note that
-the AI only sees one section of the video, and titles in the transcript's language. A title over 8 words is
-shortened (one retry, then cut). On two real podcasts the new wording found more clips than v1's (about 11-15
-against 8-9 on a 25-minute video) and cut them cleanly about as often; an independent review judged roughly half
-of the extra clips weak, so expect to delete a few. Two runs per version is too little to call it a proven win.
-
-## DeepSeek models
-
-On the start screen, with DeepSeek selected, you choose the model for picking clips (Pro: best picks, about 4x the
-cost; Flash: fast and cheap) and the thinking effort (Off / Low / High / Max). Titles always use Flash with thinking off.
-Each project shows its AI requests, tokens and an estimated cost. Payment, key and unknown-model errors stop at once
-instead of being retried.
-
-## Speed, time estimates and your computer
-
-ChopScene never runs a fixed number of things at once. A small **Resource Governor** (`app/resources.py`) watches the
-CPU, free RAM, swap, battery and how busy the machine already is, and decides how many renders, transcription parts and
-AI requests may run side by side. It always lets at least one thing run, adds more only when there is room, and backs
-off when memory gets tight. In Settings you can pick **Auto** (default), **Gentle** (keeps the PC quiet) or **Maximum**.
-
-* **Speech recognition:** the faster engine (faster-whisper) runs the same Whisper models with less time and RAM. For long
-  videos it splits the audio at quiet moments and transcribes the parts in parallel. The standard engine stays available.
-* **Time estimates:** shown before you start and while a project runs, for the whole workflow and for each step. They start
-  as a rough guess and are replaced by what your computer actually measured (`data/calibration.json`).
-
-## When the AI does not answer
-
-Every request is tried three times. If a part of a long video still gets no answer, the clips from the other parts are made
-and the project page says which minutes were not searched. If a title could not be written, that clip keeps a temporary name.
-In both cases **Ask the AI again** asks only for what is missing. A wrong key or an empty balance stops a new project at once,
-and Retry continues from there.
-
-## API keys
-
-Open **Settings** in the app. Keys are written to `.env` next to this file (same variable names
-as v1: `CHATGPT_API_KEY`, `DEEPSEEK_API_KEY`). You can also copy v1's `.env` here.
-"Local (Ollama)" needs no key. Pick its model from the drop-down in Settings or on the New project page: the models Ollama
-already has here come first, then four suggestions with their size. ChopScene does not download them; it shows the
-`ollama pull` command to run once.
-
-## Your logo and trailing video
-
-**Settings > Logo > Upload a logo** (PNG, JPG or WebP, up to 10 MB). It appears at the top of the Signature design; any shape is
-fitted above the title. It is kept in `data/brand`. Without a logo that place stays empty; **Remove the logo** takes yours away again.
-
-**Settings > Trailing video** takes a video of up to 60 seconds (500 MB) that plays, with its sound, after the end of a clip.
-Switch it on for a new project under Finishing, for all clips of a project under Design for all, or for one clip in its editor.
-A default comes from `assets/outro.mp4`; in the code and in saved projects the setting is called `outro`.
-
-The server only listens on this computer and refuses requests that come from other websites.
-
-## Layout
-
-```
-app/main.py        API routes
-app/jobs.py        job store, worker queue, pipeline, clip edits
-app/llm.py         prompts, providers, table parsing
-app/post.py        rules for the post text (caption and hashtags)
-app/download.py    yt-dlp link lookup and download
-app/transcribe.py  Whisper
-app/brand.py       the user's logo and trailing video
-app/render.py      designs, ASS captions, ffmpeg graphs, the moving crop window
-app/tracking.py    camera cuts, face detection, who is speaking, crop keyframes
-app/upscale.py     optional AI upscaler (Upscayl): download, speed test, enlarging a clip
-tests/             run_tests.py runs every check on isolated servers
-tools/             compare_trackers.py (face engines side by side)
-models/            face models used by tracking
-bin/upscayl/       the optional AI upscaler, created when you download it in Settings
-web/               index.html, styles.css, app.js (no build step)
-assets/            outro.mp4 (the default trailing video)
-data/              projects and rendered clips (created at runtime)
-```
-
-## Tests
-
-```
-ChopSceneEnv\Scripts\python.exe tests\run_tests.py            everything
-ChopSceneEnv\Scripts\python.exe tests\run_tests.py fixes      one suite (fixes, sync, settings, projects, framing, quality, upscale, types, extras)
-```
-
-They use a stand-in for the AI (`CHOPSCENE_MOCK_LLM=1`, no cost) and their own data folder, so your projects are never touched.
-They need a talking-head video of at least 150 s at `data/test_footage/excerpt.mp4` (1280x720).
+ChopScene is built on [Whisper](https://github.com/openai/whisper), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [ffmpeg](https://ffmpeg.org), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [OpenCV](https://github.com/opencv/opencv) and [MediaPipe](https://github.com/google-ai-edge/mediapipe). The optional upscaler is [Upscayl](https://github.com/upscayl/upscayl-ncnn) (AGPL-3.0). It is downloaded only if you ask for it.
