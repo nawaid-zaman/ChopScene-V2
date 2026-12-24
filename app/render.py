@@ -290,7 +290,7 @@ def _signature(ass, words, title, dur, info, captions):
 
 
 def _fullbleed(ass, words, title, dur, info, captions):
-    title_event(ass, title, dur, _tags(8, 540, 150, "Arial", 62, outline=6, shadow=2), wrap=24)
+    title_event(ass, title, dur, _tags(8, 540, 104, "Arial", 58, outline=6, shadow=2), wrap=26)      # high up, to stay clear of the face
     if captions:
         caption_chunks(ass, words, _tags(2, 540, 1500, "Arial", 66, outline=6, shadow=2), max_dur=1.8, max_words=5)
     g = [SRC, f"[src]{_cover_crop(info)}[base]"]
