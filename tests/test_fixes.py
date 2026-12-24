@@ -326,6 +326,25 @@ def _():
         config.save_env = saved
 
 
+@section("videos that cannot be used are refused in plain words")
+def _():
+    from fastapi.testclient import TestClient
+    from app.ffutil import NO_SOUND, run_ffmpeg
+    web = TestClient(main.app, base_url="http://localhost:8765", raise_server_exceptions=False)
+    silent = Path(WORK) / "silent.mp4"
+    run_ffmpeg(["-f", "lavfi", "-i", "color=c=green:s=320x180:r=25:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(silent)])
+    before = len(jobs.list_jobs())
+    r = web.post("/api/jobs", files={"file": ("silent.mp4", silent.read_bytes(), "video/mp4")})
+    ok("a video without sound is refused at once", r.status_code == 400 and r.json()["detail"] == NO_SOUND, r.text[:90])
+    ok("and leaves no project behind", len(jobs.list_jobs()) == before)
+    j = jobs.new_job_id()
+    jobs.job_dir(j).mkdir(parents=True)
+    shutil.copy(silent, jobs.job_dir(j) / "source.mp4")
+    jobs.create_job(j, "x.mp4", jobs.job_dir(j) / "source.mp4", probe(silent), OPT)
+    until(lambda: jobs.get(j)["status"] == "error")
+    ok("a link without sound stops with the same words", jobs.get(j)["error"] == NO_SOUND, jobs.get(j)["error"])
+
+
 @section("downloads are checked, memory is given back")
 def _():
     f = Path(WORK) / "model.bin"

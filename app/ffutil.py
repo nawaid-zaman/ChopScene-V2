@@ -18,6 +18,9 @@ class FFmpegError(RuntimeError):
     pass
 
 
+NO_SOUND = "This video has no sound. ChopScene finds clips by listening to what is said, so it needs a video with speech."
+
+
 def probe(path: str | Path) -> dict:
     """Return duration, display size (rotation aware) and audio presence."""
     cmd = [find_binary("ffprobe"), "-v", "error", "-print_format", "json",

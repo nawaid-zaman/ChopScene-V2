@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import brand, cancel, config, download, estimate, llm, render, tracking, transcribe, upscale
-from .ffutil import probe
+from .ffutil import NO_SOUND, probe
 from .resources import governor
 
 log = logging.getLogger("chopscene")
@@ -356,6 +356,8 @@ def _run_pipeline(jid: str) -> None:
             job = get(jid)
             _begin(jid)                       # now the real duration is known: re-plan
         src = job["source"]
+        if not src.get("has_audio", True):    # a link without sound, or a project from before uploads were checked
+            raise RuntimeError(NO_SOUND)
         source = job_dir(jid) / src["file"]
         limit = config.TEST_SECONDS if opts.get("test_mode") else None
         language = None if opts.get("language") == "auto" else "en"

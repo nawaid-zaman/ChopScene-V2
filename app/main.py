@@ -20,7 +20,7 @@ import threading
 from . import brand, config, estimate, jobs, llm, render, tracking, transcribe, upscale
 from . import download as ytdl
 from . import resources
-from .ffutil import FFmpegError, probe
+from .ffutil import NO_SOUND, FFmpegError, probe
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 app = FastAPI(title="ChopScene v2")
@@ -461,6 +461,9 @@ async def create_job(file: UploadFile | None = File(None), options: str = Form("
     except FFmpegError as exc:
         jobs.delete_job(jid)
         raise HTTPException(400, str(exc))
+    if not info["has_audio"]:
+        jobs.delete_job(jid)
+        raise HTTPException(400, NO_SOUND)
     job = jobs.create_job(jid, file.filename or dest.name, dest, info, opts)
     return job
 
