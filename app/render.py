@@ -76,10 +76,16 @@ class Ass:
         return head + "\n".join(self.events) + "\n"
 
 
+def _outline(color: str) -> str:
+    """ASS styles take &HAABBGGRR, but inside a line the colour and its see-through part are two separate tags."""
+    alpha, bgr = color[2:4], color[4:]
+    return f"\\3c&H{bgr}&\\3a&H{alpha}&" if alpha != "00" else f"\\3c{color}&"
+
+
 def _tags(an: int, x: int, y: int, fn: str, fs: int, *, bold=True, italic=False, color=WHITE,
           outline=4, outline_color=BLACK, shadow=0, spacing=0, extra: str = "") -> str:
     return (f"{{\\an{an}\\pos({x},{y})\\fn{fn}\\fs{fs}\\b{1 if bold else 0}\\i{1 if italic else 0}"
-            f"\\1c{color}&\\3c{outline_color}&\\bord{outline}\\shad{shadow}\\fsp{spacing}{extra}}}")
+            f"\\1c{color}&{_outline(outline_color)}\\bord{outline}\\shad{shadow}\\fsp{spacing}{extra}}}")
 
 
 def rel_words(words: list[dict], start: float, end: float) -> list[dict]:
