@@ -348,6 +348,23 @@ def _():
     ok("a link without sound stops with the same words", jobs.get(j)["error"] == NO_SOUND, jobs.get(j)["error"])
 
 
+@section("a test run counts one clip, resumed clips wait")
+def _():
+    from app import estimate
+    ok("a test run is estimated with one clip", estimate.estimate(2700, {**OPT, "test_mode": True})["clips"] == 1 and estimate.estimate(2700, OPT)["clips"] > 5)
+    j = project()
+    finished(j)
+    jobs.mutate(j, lambda x: (x.update(status="cancelled"), [c.update(status="error", error="Cancelled", version=0) for c in x["clips"]]))
+    saved, jobs._submit = jobs._submit, lambda *a, **k: None          # look before anything runs
+    try:
+        jobs.retry(j)
+    finally:
+        jobs._submit = saved
+    ok("after Resume the clips wait and are not called cancelled", {(c["status"], c["error"]) for c in jobs.get(j)["clips"]} == {("queued", None)})
+    jobs._submit(j, jobs._run_pipeline, j)
+    ok("and they are finished", until(lambda: jobs.get(j)["status"] == "ready" and all(c["status"] == "ready" for c in jobs.get(j)["clips"])) is not False)
+
+
 @section("downloads are checked, memory is given back")
 def _():
     f = Path(WORK) / "model.bin"

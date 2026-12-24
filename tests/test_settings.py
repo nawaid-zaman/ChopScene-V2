@@ -94,6 +94,28 @@ ok("another website cannot change it", web.post("/api/logo", files={"file": ("l.
 r = web.delete("/api/logo")
 ok("the logo can be removed again", not r.json()["available"] and web.get("/api/logo.png").status_code == 404 and green_box() is None)
 
+print("== designs")
+
+
+def frame(fmt, texts, title="A title"):
+    out = Path(WORK) / f"{fmt}.png"
+    says = [{"w": w, "s": 5.0 + i * .6, "e": 5.5 + i * .6} for i, w in enumerate(texts)]
+    render.render_preview(src=VIDEO, info=INFO, start=5, end=15, title=title, words=says, fmt=fmt, captions=True, show_title=True,
+                          out_path=out, workdir=Path(WORK), name=fmt, at=0.3)
+    return cv2.imread(str(out)).astype(int)
+
+
+a = frame("aurora", ["Cortisol", "and", "melatonin"])
+row = a[int(a.shape[0] * .678):int(a.shape[0] * .705)]                       # through the caption
+mid = row[:, int(a.shape[1] * .3):int(a.shape[1] * .7)].sum(axis=2)
+ok("Aurora: white words on a dark box", np.median(mid) < 200 and mid.max() > 600, (int(np.median(mid)), int(mid.max())))
+for says in (["Cortisol", "and", "melatonin"], ["WWWWWWWWW", "MMMMMMMMM", "WWWWWWW"], ["Donaudampfschifffahrtsgesellschaft"], ["go", "to", "it"]):
+    c = frame("creator", says)
+    h, w = c.shape[:2]
+    band = c[int(h * .58):int(h * .68)]
+    xs = np.where((band[:, :, 2] > 215) & (band[:, :, 1] > 180))[1]
+    ok(f"Creator Pop keeps {' '.join(says)[:24]} away from the edges", xs.min() > w * .05 and xs.max() < w * .95, (round(xs.min() / w, 3), round(xs.max() / w, 3)))
+
 print("== trailing video")
 T = Path(WORK) / "t"
 T.mkdir()
@@ -177,7 +199,7 @@ saved_submit, saved_queue = jobs._executor.submit, jobs.queue_render
 jobs._executor.submit = lambda *a, **k: None
 jobs.queue_render = lambda *a, **k: None
 opts = main._clean_options({"provider": "deepseek", "outro": True, "test_mode": True})
-jobs.create_job(jid, "x.mp4", talk, {**TALK, "duration": 1800.0}, opts)
+jobs.create_job(jid, "x.mp4", talk, {**TALK, "duration": 1800.0, "has_audio": True}, opts)
 jobs._executor.submit = saved_submit
 
 
