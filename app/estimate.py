@@ -120,7 +120,7 @@ def estimate(duration: float, opts: dict, *, download_bytes: float | None = None
         n_clips = max(1, len(clips))
         clip_seconds = sum(c["end"] - c["start"] for c in clips) or n_clips * (length["min"] + length["max"]) / 2
     else:
-        n_clips = clip_count(audio, length)
+        n_clips = 1 if limit else clip_count(audio, length)      # a test run makes one clip
         clip_seconds = n_clips * (length["min"] + length["max"]) / 2
 
     # AI: picking moments
