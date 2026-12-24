@@ -179,6 +179,9 @@ def retry(jid: str) -> None:
 
     def reset(j):
         j["status"], j["error"], j["message"] = "queued", None, "Waiting to start"
+        for c in j["clips"]:
+            if c["status"] == "error":            # cancelled or failed: it is made again, so do not call it cancelled any more
+                c.update(status="queued", error=None, message="Waiting", progress=0.0)
     mutate(jid, reset)
     _submit(jid, _run_pipeline, jid)
 
