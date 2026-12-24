@@ -7,6 +7,7 @@ word-by-word highlight all render consistently.
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 from typing import Callable
 
@@ -127,6 +128,16 @@ def caption_chunks(ass: Ass, words: list[dict], prefix: str, *, style="Base", ma
         ass.add(c["s"], end, prefix + text, style)
 
 
+POP_WIDTH = 920            # of the 1080 pixels: leaves a margin on both sides
+
+
+def _impact_width(text: str, size: float) -> float:
+    """About how wide a line of capitals in Impact is. Wide scripts such as Chinese take a full square per character."""
+    em = sum(1.0 if unicodedata.east_asian_width(ch) in "WF" else {"M": .66, "W": .82, "I": .28, " ": .18}.get(ch, .28 if ch in ".,'!:;" else .53)
+             for ch in text)
+    return em * size * 0.8           # the size of an ASS font counts the whole line height, so the letters are smaller
+
+
 def caption_pop(ass: Ass, words: list[dict], prefix: str, *, hi=YELLOW, base=WHITE, size=118, group=3) -> None:
     """Word-by-word highlighted captions: the whole group shows, the active word glows."""
     groups, cur = [], []
@@ -142,6 +153,8 @@ def caption_pop(ass: Ass, words: list[dict], prefix: str, *, hi=YELLOW, base=WHI
         groups.append(cur)
     for gi, g in enumerate(groups):
         group_end = groups[gi + 1][0]["s"] if gi + 1 < len(groups) else g[-1]["e"] + 0.4
+        wide = _impact_width(" ".join(_esc(w["w"].upper()) for w in g), size) * 1.06          # the active word is 12 % bigger
+        fit = f"{{\\fs{int(size * POP_WIDTH / wide)}}}" if wide > POP_WIDTH else ""              # long words: smaller letters, away from the edges
         for wi, active in enumerate(g):
             start = g[0]["s"] if wi == 0 else active["s"]
             end = g[wi + 1]["s"] if wi + 1 < len(g) else min(active["e"] + 0.35, group_end)
@@ -152,7 +165,7 @@ def caption_pop(ass: Ass, words: list[dict], prefix: str, *, hi=YELLOW, base=WHI
                     parts.append(f"{{\\1c{hi}&\\fscx112\\fscy112}}{word}{{\\1c{base}&\\fscx100\\fscy100}}")
                 else:
                     parts.append(word)
-            ass.add(start, end, prefix + " ".join(parts))
+            ass.add(start, end, prefix + fit + " ".join(parts))
 
 
 def title_event(ass: Ass, text: str, dur: float, prefix: str, *, wrap: int = 0, upper=False) -> None:
