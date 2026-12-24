@@ -1163,7 +1163,7 @@ function brandField(o) {
   };
   paint();
   return h('div', { class: 'field' }, h('label', {}, o.label, own), h('div', { class: 'brandbox' }, o.view),
-    h('div', { class: 'brandrow' }, up, reset, note, file), h('div', { class: 'hint' }, o.hint));
+    h('div', { class: 'brandbtns' }, up, reset, note, file), h('div', { class: 'hint' }, o.hint));
 }
 
 function logoSettingsField() {
@@ -1291,7 +1291,7 @@ function showRestart() {
   document.body.replaceChildren(h('div', { class: 'modal-wrap on' }, h('div', { class: 'modal', role: 'alert' },
     h('h2', {}, 'ChopScene was updated'),
     h('p', { style: { marginTop: 0 } }, 'Start it again to use the new version:'),
-    h('ol', { class: 'steps' }, h('li', {}, 'Close the black ChopScene window.'), h('li', {}, 'Double-click run.bat in the ChopScene v2 folder.')),
+    h('ol', { class: 'howto' }, h('li', {}, 'Close the black ChopScene window.'), h('li', {}, 'Double-click run.bat in the ChopScene v2 folder.')),
     h('div', { class: 'hint', style: { margin: 0 } }, 'This page continues by itself when ChopScene is back. Your projects are safe; a project that was still being made can be resumed.'))));
   setInterval(async () => { try { if ((await api('/api/config')).needs_restart === false) location.reload(); } catch { /* not back yet */ } }, 2500);
 }
