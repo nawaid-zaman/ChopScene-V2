@@ -48,9 +48,14 @@ clip's **framing**, and it can be:
 * **Follow the speaker** (default, switch it off per project on the start screen): ChopScene finds the camera cuts,
   finds the faces, watches the mouths to see who is talking, and keeps that person in frame. The window stays still while
   the speaker stays put, glides when they move or someone else starts talking, and jumps with the picture at a camera cut.
+  When nobody is in the picture for at least a second between two cuts (a slide, a photo), the whole picture is shown on
+  a blurred copy of itself. Inside one shot, such as a slide that fades in, it takes 2.5 seconds, and the change is soft.
+  Faces narrower than 4% of the picture do not count, such as tiny people in an animation.
+  A photo of a person on a slide counts as a face, so choose the whole picture by hand there.
 * **Centre**: the middle of the picture, as before.
+* **Whole picture**: everything is shown on a blurred background for the complete clip.
 * **Custom**: in the clip's edit panel, scrub to any moment and drag the window over the picture. Every drag is a point;
-  each point either glides ("Smooth") or jumps ("Jump") to its position. After "Find the speaker" the faces are drawn
+  each point either glides ("Smooth") or jumps ("Jump") to its position, or shows the "Whole picture" until the next point. After "Find the speaker" the faces are drawn
   over the picture (amber = the face being followed), so you can check it and take over by hand where it is wrong.
 
 All of it is done by code (`app/tracking.py`); you never have to point at anyone. Two face engines are built in:
@@ -183,7 +188,7 @@ data/              projects and rendered clips (created at runtime)
 
 ```
 ChopSceneEnv\Scripts\python.exe tests\run_tests.py            everything
-ChopSceneEnv\Scripts\python.exe tests\run_tests.py fixes      one suite (fixes, sync, settings, projects, framing, quality, upscale, types, extras)
+ChopSceneEnv\Scripts\python.exe tests\run_tests.py fixes      one suite (fixes, sync, settings, projects, framing, slides, quality, upscale, types, extras)
 ```
 
 They use a stand-in for the AI (`CHOPSCENE_MOCK_LLM=1`, no cost) and their own data folder, so your projects are never touched.

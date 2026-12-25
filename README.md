@@ -76,6 +76,7 @@ Trim the clip, change the title, choose another design or move the picture. Chop
 
 - **Finds the moments for you**, with DeepSeek, ChatGPT or a local AI.
 - **Follows the speaker**, so the person talking stays in the picture.
+- **Shows slides whole** when nobody is in the picture, then goes back to the speaker.
 - **Captions and titles**, which you can switch off.
 - **Post text** with hashtags, and a **subtitle file** for YouTube and video editors.
 - **YouTube links**, with a choice of quality.
