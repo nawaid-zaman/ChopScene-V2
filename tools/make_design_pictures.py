@@ -19,7 +19,7 @@ import numpy as np  # noqa: E402
 
 from app import render  # noqa: E402
 
-AT = {}                      # the moment to show, when 1.5 seconds into the clip is not the best one
+AT = {"wordpile": 2.6, "typestack": 2.6, "quietluxe": 2.6, "monoserif": 2.6, "redword": 2.6, "spreadwords": 2.6, "stickerpop": 2.6, "tinytype": 2.6}                      # the moment to show, when 1.5 seconds into the clip is not the best one
 SAID = [("Your", .1), ("words", .5), ("light", .9), ("up", 1.2), ("right", 1.45), ("here", 2.0)]
 
 

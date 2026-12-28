@@ -25,7 +25,7 @@ _cache: dict | None = None
 WHISPER_SPEED = {   # seconds of work per second of audio, original engine
     "tiny": 0.15, "base": 0.22, "small": 0.35, "medium": 1.1, "large": 2.6}
 FASTER_FACTOR = 0.55      # faster-whisper int8, one part at a time, relative to the original engine (measured 0.58)
-RENDER_RATE = {"signature": 0.62, "fullbleed": 0.58, "blurframe": 0.68, "cinema": 0.58, "creator": 0.58, "aurora": 0.8, "highlighter": 0.65, "wavecut": 0.73, "letterwindow": 0.78}
+RENDER_RATE = {"signature": 0.62, "fullbleed": 0.58, "blurframe": 0.68, "cinema": 0.58, "creator": 0.58, "aurora": 0.8, "highlighter": 0.65, "wavecut": 0.73, "letterwindow": 0.78, "movingbox": 0.63, "stickerpop": 0.6, "bigword": 0.6, "tinytype": 0.85}
 BLOCK_SECONDS = 900.0     # one AI request covers about 15 minutes of video
 ANALYZE_BLOCK = {         # seconds per AI request
     ("deepseek", "deepseek-flash", "off"): 8, ("deepseek", "deepseek-flash", "low"): 20,
