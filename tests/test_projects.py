@@ -97,9 +97,9 @@ c1, c2 = cl[0]["id"], cl[1]["id"]
 print("\n3) design previews")
 import hashlib
 def md5(b): return hashlib.md5(b).hexdigest()
-imgs = {f: get(f"/api/jobs/{jid}/clips/{c1}/preview/{f}.jpg") for f in ["signature", "fullbleed", "blurframe", "cinema", "creator", "aurora"]}
-ok("six previews, all 200 JPEG", all(r.status_code == 200 and r.content[:2] == b"\xff\xd8" for r in imgs.values()))
-ok("previews all differ per design", len({md5(r.content) for r in imgs.values()}) == 6)
+imgs = {f["id"]: get(f"/api/jobs/{jid}/clips/{c1}/preview/{f['id']}.jpg") for f in get("/api/config").json()["formats"]}
+ok("a preview of every design, all 200 JPEG", all(r.status_code == 200 and r.content[:2] == b"\xff\xd8" for r in imgs.values()))
+ok("previews all differ per design", len({md5(r.content) for r in imgs.values()}) == len(imgs) >= 6)
 p_on = get(f"/api/jobs/{jid}/clips/{c1}/preview/fullbleed.jpg?show_title=true&captions=true").content
 p_nt = get(f"/api/jobs/{jid}/clips/{c1}/preview/fullbleed.jpg?show_title=false&captions=true").content
 p_nc = get(f"/api/jobs/{jid}/clips/{c1}/preview/fullbleed.jpg?show_title=true&captions=false").content

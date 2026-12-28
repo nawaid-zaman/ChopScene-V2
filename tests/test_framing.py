@@ -68,7 +68,7 @@ print("excerpt:", probe(excerpt))
 # ------------------------------------------------------------------ 1. pipeline follows the speaker by default
 print("\n1) pipeline: follow the speaker is on by default")
 cfg = get("/api/config").json()
-ok("config reports trackers and cropping designs", "trackers" in cfg and set(cfg["cropping"]) == {"signature", "fullbleed", "creator"}, str(cfg["trackers"]))
+ok("config reports trackers and cropping designs", "trackers" in cfg and {"signature", "fullbleed", "creator", "highlighter"} <= set(cfg["cropping"]) and "aurora" not in cfg["cropping"], str(cfg["trackers"]))
 ok("both detectors available", all(v is None for v in cfg["trackers"].values()), str(cfg["trackers"]))
 t0 = time.time()
 jid = upload(excerpt)

@@ -486,7 +486,7 @@ def _run_pipeline(jid: str) -> None:
                     x = _clip(j, c["id"])
                     if x.get("title_pending"):            # not renamed by hand meanwhile
                         x.update(title=title, title_pending=False)
-                        if x["version"] and title_on(j, x) and x["format"] != "creator":
+                        if x["version"] and title_on(j, x) and x["format"] not in render.NO_TITLE:
                             x.update(status="queued", stale=True)      # the finished video shows the old name
                 if title:
                     try:

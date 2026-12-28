@@ -5,3 +5,6 @@ data/
 __pycache__/
 *.pyc
 bin/
+
+# the moving backgrounds that belong to the designs
+!loops/*.mp4

@@ -19,7 +19,7 @@ import psutil
 
 ROOT = Path(__file__).resolve().parent.parent
 VIDEO = ROOT / "data" / "test_footage" / "excerpt.mp4"
-SUITES = {"fixes": False, "sync": False, "settings": False, "projects": True, "framing": True, "slides": True, "quality": True, "upscale": True, "types": True, "extras": True}      # needs a server?
+SUITES = {"presets": False, "fixes": False, "sync": False, "settings": False, "projects": True, "framing": True, "slides": True, "quality": True, "upscale": True, "types": True, "extras": True}      # needs a server?
 
 
 def free_port() -> int:

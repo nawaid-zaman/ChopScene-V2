@@ -110,6 +110,7 @@ def get_config():
         "trackers": {e: tracking.available(e) for e in tracking.ENGINES},
         "tracker": os.environ.get("CHOPSCENE_TRACKER", "auto"),
         "cropping": sorted(render.CROPPING),
+        "shapes": render.SHAPES,
         "deepseek_models": llm.DEEPSEEK_MODELS,
         "efforts": llm.EFFORTS,
         "video_types": llm.video_type_list(),
