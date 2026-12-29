@@ -392,6 +392,55 @@ def _():
         resources.governor.free_ram = saved
 
 
+# ------------------------------------------------------------------ previews
+print("\npreviews: the store")
+store = Path(WORK) / "previews_store"
+store.mkdir()
+for i in range(jobs.PREVIEWS_KEPT + 5):
+    (store / f"p{i}.jpg").write_bytes(b"x")
+    os.utime(store / f"p{i}.jpg", (1000 + i, 1000 + i))
+(store / "now.tmp.jpg").write_bytes(b"x")
+os.utime(store / "now.tmp.jpg", (1, 1))
+jobs._prune_previews(store)
+left = {f.name for f in store.glob("*.jpg")}
+ok("the previews used last are kept, the oldest go", len(left) == jobs.PREVIEWS_KEPT + 1 and "p4.jpg" not in left and "p5.jpg" in left, str(len(left)))
+ok("a preview that is still being drawn is left alone", "now.tmp.jpg" in left)
+ok("there is room for every design of several clips", jobs.PREVIEWS_KEPT >= 10 * len(render.BUILDERS), f"{len(render.BUILDERS)} designs")
+
+busy_dir, stop, errors = Path(WORK) / "previews_busy", threading.Event(), []
+busy_dir.mkdir()
+
+
+def _draw(n):                                  # what drawing previews does to the folder: a temporary file appears and is renamed
+    i = 0
+    while not stop.is_set():
+        i += 1
+        t = busy_dir / f"{n}_{i % 40}.tmp.jpg"
+        try:
+            t.write_bytes(b"x")
+            t.replace(busy_dir / f"{n}_{i % 40}.jpg")
+        except OSError:
+            pass
+
+
+def _prune():
+    try:
+        while not stop.is_set():
+            jobs._prune_previews(busy_dir)
+    except Exception as exc:
+        errors.append(repr(exc))
+
+
+crowd = [threading.Thread(target=_draw, args=(n,)) for n in range(2)] + [threading.Thread(target=_prune) for _ in range(2)]
+for t in crowd:
+    t.start()
+time.sleep(2)
+stop.set()
+for t in crowd:
+    t.join()
+ok("previews made at the same time do not get in each other's way", not errors, str(errors[:1]))
+
+
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 for x in FAIL:
     print("  FAILED:", x)

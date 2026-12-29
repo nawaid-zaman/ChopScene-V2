@@ -1,5 +1,6 @@
 """End-to-end check of ChopScene v2 on an isolated server (mock AI, real Whisper/ffmpeg/yt-dlp)."""
 import json, os, subprocess, sys, threading, time, http.server, socketserver, shutil
+from pathlib import Path
 import requests
 
 from common import B, DATA, LOG, PATIENCE, ROOT, VIDEO, WORK, server_programs
@@ -105,6 +106,9 @@ p_nt = get(f"/api/jobs/{jid}/clips/{c1}/preview/fullbleed.jpg?show_title=false&c
 p_nc = get(f"/api/jobs/{jid}/clips/{c1}/preview/fullbleed.jpg?show_title=true&captions=false").content
 ok("preview changes with title switch", md5(p_on) != md5(p_nt))
 ok("preview changes with captions switch", md5(p_on) != md5(p_nc))
+[os.utime(f, (1000, 1000)) for f in Path(f"{DATA}/{jid}/previews").glob("*.jpg")]
+get(f"/api/jobs/{jid}/clips/{c1}/preview/cinema.jpg")
+ok("a preview that is looked at again counts as used, the others do not", sum(f.stat().st_mtime > 2000 for f in Path(f"{DATA}/{jid}/previews").glob("*.jpg")) == 1)
 ok("bad design -> 400", get(f"/api/jobs/{jid}/clips/{c1}/preview/nope.jpg").status_code == 400)
 ok("unknown clip -> 404", get(f"/api/jobs/{jid}/clips/zz/preview/cinema.jpg").status_code == 404)
 ok("too-short range -> 400", get(f"/api/jobs/{jid}/clips/{c1}/preview/cinema.jpg?start=10&end=11").status_code == 400)
