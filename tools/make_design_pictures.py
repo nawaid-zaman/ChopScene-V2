@@ -5,6 +5,7 @@
 
 The speaker is drawn, so no real person is shown. The design itself comes from the real render pipeline."""
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -19,7 +20,8 @@ import numpy as np  # noqa: E402
 
 from app import render  # noqa: E402
 
-AT = {"wordpile": 2.6, "typestack": 2.6, "quietluxe": 2.6, "monoserif": 2.6, "redword": 2.6, "spreadwords": 2.6, "stickerpop": 2.6, "tinytype": 2.6}                      # the moment to show, when 1.5 seconds into the clip is not the best one
+AT = {"wordpile": 2.6, "typestack": 2.6, "quietluxe": 2.6, "monoserif": 2.6, "redword": 2.6, "spreadwords": 2.6, "stickerpop": 2.6, "tinytype": 2.6, "curvedwords": 2.6, "liquidchrome": 2.6, "glitchcut": 2.6, "blackoutword": 1.65,
+      "emojibeat": 1.2, "chalkoutline": 2.6, "holographic": 2.6, "infront": 2.6, "behindspeaker": 1.7, "popcutout": 1.75, "neonoutline": 1.9, "ghostwords": 2.6, "freezepaint": 2.6}                      # the moment to show, when 1.5 seconds into the clip is not the best one
 SAID = [("Your", .1), ("words", .5), ("light", .9), ("up", 1.2), ("right", 1.45), ("here", 2.0)]
 
 
@@ -29,19 +31,21 @@ def speaker() -> Path:
     y, x = np.mgrid[0:h, 0:w].astype(np.float32)
     k = ((x - 660) / 600 * .5 + y / h * .5).clip(0, 1)[..., None]
     pic = np.array([120, 74, 50], np.float32) * (1 - k) + np.array([128, 62, 108], np.float32) * k            # blue to plum (BGR)
-    big = np.zeros((h * 2, w * 2), np.uint8)
+    big, all_of_it = np.zeros((h * 2, w * 2), np.uint8), np.zeros((h, w), np.float32)
 
     def add(draw, color, soft=1.2):
         big[:] = 0
         draw(big)
         m = cv2.GaussianBlur(cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA), (0, 0), soft).astype(np.float32)[..., None] / 255
-        nonlocal pic
+        nonlocal pic, all_of_it
+        all_of_it = np.maximum(all_of_it, m[..., 0])
         pic = pic * (1 - m) + np.array(color, np.float32) * m
     c = w                                                                                                     # the middle, at double size
     body, head = (176, 128, 104), (214, 172, 150)
     add(lambda b: cv2.ellipse(b, (c, 2180), (700, 1010), 0, 0, 360, 255, -1), body)                              # shoulders
     add(lambda b: cv2.rectangle(b, (c - 92, 860), (c + 92, 1200), 255, -1), body, 3)                          # neck
     add(lambda b: cv2.ellipse(b, (c, 730), (222, 280), 0, 0, 360, 255, -1), head)                             # head
+    cv2.imwrite(str(work / "shape.png"), (all_of_it * 255).astype(np.uint8))
     out = work / "speaker.mp4"
     v = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), 30, (w, h))
     frame = pic.clip(0, 255).astype(np.uint8)
@@ -51,7 +55,15 @@ def speaker() -> Path:
     return out
 
 
+def known_shape(inputs, crop, dur, out, *, w, h, **_) -> dict:
+    """The mask for the designs that cut the speaker out. The model looks for real people; here the shape is known."""
+    head = crop.partition(",scale=")[0]
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-r", "30", "-t", f"{dur}", "-i", str(work / "shape.png"), "-vf", f"{head},scale={w}:{h}:flags=area,format=gray", "-c:v", "ffv1", str(out)], check=True)
+    return {"path": str(out), "light": 110.0}
+
+
 def main() -> None:
+    render.cutout.make = known_shape
     wanted = sys.argv[1:] or [p["id"] for p in render.presets.PRESETS]
     src = str(speaker())
     words = [{"w": t, "s": s, "e": s + .3} for t, s in SAID]

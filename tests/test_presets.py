@@ -11,7 +11,7 @@ from common import ROOT, VIDEO, WORK
 import cv2
 import numpy as np
 
-from app import render, upscale
+from app import cancel, cutout, render, upscale
 from app.ffutil import probe
 
 P = render.presets
@@ -40,7 +40,7 @@ def frame(video, t):
     c.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
     good, img = c.read()
     c.release()
-    return img.astype(int) if good else None
+    return img.astype(np.int16) if good else None
 
 
 def make(fmt, name, *, words=None, title="The most powerful person in any room", src=VIDEO, info=INFO, length=5.0, **kw):
@@ -114,7 +114,7 @@ for d in FULL:
     xs = [(float(m[1]), m[2]) for m in re.finditer(r"\\an7\\pos\((-?[\d.]+),[\d.]+\)\\fn[^}]*\}(\S+)", (W / f"{d}_odd.ass").read_text(encoding="utf-8"))]
     ok(f"{d}: very long words stay on the screen", all(x > 20 for x, _ in xs), min(xs, default=""))
 
-print("== every caption design, on a plain grey video")
+print("== every other design, on a plain grey video")
 grey = W / "grey.mp4"
 subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0x808080:s=1280x720:r=30:d=5", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-shortest", "-c:v", "libx264", "-c:a", "aac", str(grey)], check=True)
 HARD = say("{\\b1}WWWWWWWWWWWWWWWWWWWWWWWWWW 100% \\N it is extraordinarily", step=.3) + [{"w": "no.", "s": 1.95, "e": 2.0}, {"w": "Yes!", "s": 2.0, "e": 2.02}]
@@ -124,25 +124,260 @@ def touched(img, plain, x0, x1):
     return float((np.abs(img[:, x0:x1] - plain[:, x0:x1]).max(axis=2) > 40).mean())
 
 
+WHOLE = {"glitchcut", "blackoutword", "speechbubble", "liquidchrome", "popcutout", "freezepaint", "behindspeaker", "ghostwords"}               # here the words change the whole picture, also at its edges
+
+
 def hard(d):
-    info = probe(grey)
+    """How much of the picture the words change, in the middle and at the edges, against the same clip without any."""
+    info, at = probe(grey), (.45, .75, 1.05, 1.35, 1.65, 1.9, 2.3)
     a = make(d, f"{d}_hard", src=grey, info=info, words=HARD, length=2.6)
-    b = make(d, f"{d}_none", src=grey, info=info, words=[], length=0.6)
-    return [frame(a, t) for t in (.45, .75, 1.05, 1.35, 1.65, 1.9, 2.3)], frame(b, .3)
+    b = make(d, f"{d}_none", src=grey, info=info, words=[], length=2.6)
+    middle, edges = [], []
+    for t in at:
+        s, n = frame(a, t), frame(b, t)
+        middle.append(round(touched(s, n, 100, 980), 4))
+        edges.append(round(max(touched(s, n, 0, 14), touched(s, n, 1066, 1080)), 3))
+    return middle, edges
 
 
 with ThreadPoolExecutor(2) as pool:
     for d, job in {d: pool.submit(hard, d) for d in ALL if d not in FULL}.items():
         try:
-            shots, plain = job.result()
+            middle, edges = job.result()
         except Exception as exc:
             ok(f"{d}: renders", False, str(exc)[-300:])
             continue
-        ok(f"{d}: the words are there", sum(touched(s, plain, 100, 980) > .0008 for s in shots) >= 5, [round(touched(s, plain, 100, 980), 3) for s in shots])
-        edges = [max(touched(s, plain, 0, 14), touched(s, plain, 1066, 1080)) for s in shots]
-        ok(f"{d}: nothing runs off the screen", sum(e > .004 for e in edges) <= 1, [round(e, 3) for e in edges])
+        ok(f"{d}: the words are there", sum(m > .0008 for m in middle) >= 5, middle)
+        ok(f"{d}: nothing runs off the screen", d in WHOLE or sum(e > .004 for e in edges) <= 1, edges)
         used = set(re.findall(r"\\fn([^\\}]+)", (W / f"{d}_hard.ass").read_text(encoding="utf-8")))
         ok(f"{d}: it uses ChopScene's own fonts", used and used <= {P.Face(x).family for x in P.FONTS.glob("*.ttf")}, used)
+
+print("== cutting out the speaker")
+w, h = 288, 512
+yy, xx = np.mgrid[0:h, 0:w]
+
+
+def person(x, bright=1.0):
+    """A simple drawn person on a wall."""
+    im = np.full((h, w, 3), (70, 90, 110), np.float32)
+    im[((xx - x) / 95) ** 2 + ((yy - 470) / 200) ** 2 < 1] = (40, 60, 130)
+    im[(abs(xx - x) < 20) & (yy > 210) & (yy < 300)] = (200, 160, 135)
+    im[((xx - x) / 42) ** 2 + ((yy - 190) / 56) ** 2 < 1] = (222, 180, 155)
+    im[((xx - x) / 45) ** 2 + ((yy - 158) / 38) ** 2 < 1] = (50, 35, 30)
+    for dx in (-15, 15):
+        im[((xx - x - dx) / 6) ** 2 + ((yy - 190) / 4) ** 2 < 1] = (30, 25, 25)
+    return (cv2.GaussianBlur(im, (0, 0), 1) * bright).clip(0, 255).astype(np.uint8)
+
+
+class Fake:
+    """Stands in for the model: the 'person' is whatever is brighter than the wall. `blink` = calls that see nobody's left half."""
+    def __init__(self, blink=()):
+        self.n, self.blink = 0, blink
+
+    def run(self, _, feed):
+        x = feed["input"][0]
+        m = (x[0] > 0).astype(np.float32)
+        if self.n in self.blink:
+            m[:, :144] = 0
+        self.n += 1
+        return [m[None, None]]
+
+
+def ball(i, n=1):
+    im = np.full((h, w, 3), 40, np.uint8)
+    cv2.circle(im, (100 + 2 * i, 200), 60, (230, 230, 230), -1)
+    return im
+
+
+def track(pictures, session):
+    tr, out = cutout._Tracker(session, w, h), []
+    for i, p in enumerate(pictures):
+        out += list(tr.add(i, p))
+    return out + list(tr.end())
+
+
+for n in (1, 2, 3, 4, 5, 7, 20):
+    ok(f"{n} pictures give {n} masks", len(track([ball(i) for i in range(n)], Fake())) == n)
+masks = track([ball(i) for i in range(20)], Fake())
+ok("between two looks the mask moves along", all(np.abs(m - (ball(i)[..., 0] > 128)).mean() < .012 for i, m in enumerate(masks)), max(round(float(np.abs(m - (ball(i)[..., 0] > 128)).mean()), 4) for i, m in enumerate(masks)))
+blinked = track([ball(0) for i in range(20)], Fake(blink=(3,)))
+ok("a mask that blinks once is repaired", max(np.abs(m - (ball(0)[..., 0] > 128)).mean() for m in blinked) < .01)
+empty = np.full((h, w, 3), 40, np.uint8)
+shots = [ball(0)] * 8 + [255 - ball(0) // 4 * 3] * 8
+cutm = track(shots, Fake())
+ok("a new camera shot starts at once, nothing is mixed", len(cutm) == 16 and np.abs(cutm[7] - (shots[7][..., 0] > 127.5)).mean() < .01 and np.abs(cutm[8] - (shots[8][..., 0] > 127.5)).mean() < .01)
+ok("with nobody in the picture all of it stays visible", all(m.min() == 1 for m in track([empty] * 7, Fake())))
+
+
+
+def waving(i, thing=(222, 180, 155)):
+    """The drawn person with a hand beside them that moves up and down, not connected to the body."""
+    im = person(120)
+    cv2.circle(im, (250, 150 + round(40 * np.sin(i / 5))), 22, thing, -1)
+    return im
+
+
+class Forgets(Fake):
+    """A model that sees the hand only now and then."""
+    def run(self, _, feed):
+        r, g, b = feed["input"][0]
+        skin = (r > .55) & (g > .25) & (b > .05)
+        body = np.zeros_like(skin)
+        body[:, :215] = (np.abs(r - (70 / 127.5 - 1)) > .1)[:, :215]
+        self.n += 1
+        return [(body | (skin & (self.n % 3 == 0))).astype(np.float32)[None, None]]
+
+
+def hand_share(pictures, hands):
+    tr, out = cutout._Tracker(Forgets(), w, h), []
+    tr = cutout._Hands(tr) if hands else tr
+    for i, p in enumerate(pictures):
+        out += list(tr.add(i, p))
+    out += list(tr.end())
+    return len(out), [float(m[150 + round(40 * np.sin(i / 5)), 250]) for i, m in enumerate(out)], out
+
+
+moving = [waving(i) for i in range(60)]
+n0, without, _ = hand_share(moving, False)
+n1, filled, _ = hand_share(moving, True)
+ok("a hand that the model loses is put back", n0 == n1 == 60 and np.mean(without) < .6 and min(filled) > .9, (round(np.mean(without), 2), round(min(filled), 2)))
+_, blue, _ = hand_share([waving(i, (90, 130, 230)) for i in range(60)], True)
+ok("something moving in another colour is not taken for a hand", max(blue) < .1, max(blue))
+_, still_hand, _ = hand_share([waving(0) for _ in range(40)], True)
+ok("something skin-coloured that never moves is not added", np.mean(still_hand) < .6, round(np.mean(still_hand), 2))
+for n in (1, 2, 5, 18, 19, 40):
+    ok(f"{n} pictures still give {n} masks", hand_share(moving[:n], True)[0] == n)
+
+vid = W / "person.mp4"
+v = cv2.VideoWriter(str(vid), cv2.VideoWriter_fourcc(*"mp4v"), 30, (w, h))
+for i in range(45):
+    v.write(person(130 + i // 2)[..., ::-1])
+v.release()
+got = cutout.make(["-i", str(vid)], "null", 1.5, W / "m.mkv", w=w, h=h)
+c = cv2.VideoCapture(str(W / "m.mkv"))
+seen = []
+while True:
+    good, im = c.read()
+    if not good:
+        break
+    seen.append(im[..., 0])
+c.release()
+ok("one mask for every picture", len(seen) == 45, len(seen))
+ok("the real model finds the head and leaves the wall out", seen and seen[20][190, 140] > 200 and seen[20][40:100].mean() < 30 and seen[20][60:250, :50].mean() < 40, seen and (int(seen[20][190, 140]), round(float(seen[20][40:100].mean())), round(float(seen[20][60:250, :50].mean()))))
+ok("it says how bright the person is", 30 < got["light"] < 220, got["light"])
+part = cutout.make(["-i", str(vid)], "null", 1.5, W / "m2.mkv", w=w, h=h, spans=[(.5, .9)], whole=[(1.2, 9, 0, 0)])
+c = cv2.VideoCapture(str(W / "m2.mkv"))
+mean = []
+while True:
+    good, im = c.read()
+    if not good:
+        break
+    mean.append(float(im.mean()))
+c.release()
+ok("only the seconds that are needed, and all white while a slide is shown", len(mean) == 45 and max(mean[:14]) < 2 and 20 < mean[20] < 240 and max(mean[29:35]) < 2 and min(mean[37:]) > 250, [round(x) for x in mean[::5]])
+ends = []
+old = cancel.check
+try:
+    cancel.check = lambda: (_ for _ in ()).throw(cancel.Cancelled())
+    cutout.make(["-i", str(vid)], "null", 1.5, W / "m3.mkv", w=w, h=h)
+except cancel.Cancelled:
+    ends.append("cancelled")
+finally:
+    cancel.check = old
+ok("Cancel stops it and leaves no file behind", ends == ["cancelled"] and not (W / "m3.mkv").exists())
+steps = []
+make("popcutout", "cut_progress", src=VIDEO, words=say("People are drawn to you."), length=2.0, on_progress=steps.append)
+ok("the progress bar only goes forward, to the end", steps == sorted(steps) and steps[-1] > .95 and any(.1 < s < .7 for s in steps), [round(s, 2) for s in steps[::4]])
+with ThreadPoolExecutor(2) as pool:
+    cut = {(d, what): pool.submit(make, d, f"{d}_{what}", length=2.5, **{"words": say("Somebody always remembers people who are calm.", step=.25), **more})
+           for d in sorted(P.CUTOUT) for what, more in {"bare": {"captions": False, "show_title": False}, "slide": {"crop_keys": slide}, "arabic": {"words": arabic}}.items()}
+    for (d, what), job in cut.items():
+        try:
+            p = probe(job.result())
+            ok(f"{d}, {what}: 1080 x 1920, right length", (p["width"], p["height"]) == (1080, 1920) and abs(p["duration"] - 2.5) < .15, (p["width"], p["height"], p["duration"]))
+        except Exception as exc:
+            ok(f"{d}, {what}: renders", False, str(exc)[-300:])
+ok("no mask files are left behind", not list(W.glob("*_matte.mkv")))
+ok("the model's licence is there", (ROOT / "models" / "LICENSE-modnet.txt").exists())
+freeze = P.presets_cutout.moments(say("People are always drawn to somebody who is calm and quiet in every room they enter today.", step=.4), 7.0)
+ok("the picture freezes on a strong word, not in the first second, never twice at once", freeze and freeze[0]["a"] >= 1.2 and all(a["b"] < b["a"] for a, b in zip(freeze, freeze[1:])) and all(s["a"] < s["b"] <= 7.0 for s in freeze), [(s["a"], s["b"]) for s in freeze])
+
+print("== a ten minute clip, in every design")
+FLOW = "People always remember somebody who never stays calm. You really should think about seven important reasons, because nobody listens to angry leaders!".split()
+MANY = [{"w": FLOW[i % len(FLOW)], "s": round(i * .32, 2), "e": round(i * .32 + .28, 2)} for i in range(1870)]
+TURNS = [{"t": i * 2.0, "x": .3 + .4 * (i % 2), "g": 0 if i % 3 else .8} for i in range(300)]
+hour = W / "long.mp4"
+subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0x808080:s=640x360:r=30:d=4", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-shortest", "-c:v", "libx264", "-c:a", "aac", str(hour)], check=True)
+
+
+def long_one(d):
+    """One small picture is enough: ffmpeg reads the whole graph first. The mask is a white one, that is quick."""
+    out = W / f"{d}_long.jpg"
+    render.render_preview(src=str(hour), info={**probe(hour), "duration": 600.0}, start=0, end=598, title="Ten minutes", words=MANY, fmt=d, captions=True, show_title=True,
+                          out_path=out, workdir=W, name=f"{d}_long", at=1.0, crop_keys=TURNS)
+    return out
+
+
+def white(inputs, crop, dur, out, *, w, h, **_):
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=white:s={w}x{h}:r=30:d=3,format=gray", "-c:v", "ffv1", str(out)], check=True)
+    return {"path": str(out), "light": 110.0}
+
+
+real, cutout.make = cutout.make, white
+with ThreadPoolExecutor(2) as pool:
+    for d, job in {d: pool.submit(long_one, d) for d in ids}.items():
+        try:
+            ok(f"{d}: works", job.result().stat().st_size > 500)
+        except Exception as exc:
+            ok(f"{d}: works", False, str(exc)[:150] + " ... " + str(exc)[-150:])
+cutout.make = real
+ok("no long command file is left behind", not list(W.glob("*_graph.txt")))
+
+print("== awkward titles, in every design that shows one")
+TITLES = ["I", "Sleep wins", "How stepping back and staying quiet makes other people want to come to you today and tomorrow", "Donaudampfschifffahrtsgesellschaftskapit\u00e4nsm\u00fctze",
+          "{\\i1}Odd: 50% \\N \"title\" \U0001f600", "\u0623\u0642\u0648\u0649 \u0634\u062e\u0635 \u0641\u064a \u0627\u0644\u063a\u0631\u0641\u0629"]
+titled = [f["id"] for f in render.FORMATS if f["title"] and f["id"] in ALL]
+
+
+def wide_text(text):
+    """How far the title's lines reach to the left and right, from their fonts and places."""
+    faces = {P.Face(x).family: P.Face(x) for x in P.FONTS.glob("*.ttf")}
+    out = []
+    for m in re.finditer(r"\{\\an([45])\\(?:pos|move)\(([^)]*)\)\\fn([^\\}]+)\\fs([\d.]+)[^}]*?\\fsp(-?[\d.]+)[^}]*\}([^\n{]+)", text):
+        xs = [float(v) for v in m[2].split(",")]
+        x, fc = xs[2] if len(xs) > 2 else xs[0], faces[m[3]]
+        w = fc.width(m[6], float(m[4]) / (fc.up + fc.down)) + float(m[5]) * len(m[6])
+        out.append((x, x + w) if m[1] == "4" else (x - w / 2, x + w / 2))
+    return out
+
+
+for d in titled:
+    bad = []
+    for i, t in enumerate(TITLES):
+        for captions in (True, False):
+            try:
+                render._compose(info=INFO, start=0, end=6, title=t, words=say("People are drawn to you."), fmt=d, captions=captions, show_title=True, workdir=W, name=f"t_{d}")
+                if d != "crossedtape" and i < 4:                       # there the title runs along the tape
+                    spans = wide_text((W / f"t_{d}.ass").read_text(encoding="utf-8"))
+                    bad += [(i, round(a), round(b)) for a, b in spans if a < 12 or b > 1068][:2]
+            except Exception as exc:
+                bad.append((i, repr(exc)[:200]))
+    ok(f"{d}: every title fits", not bad, bad[:4])
+
+
+def slide_and_title(d):
+    out = W / f"{d}_long.jpg"
+    render.render_preview(src=str(VIDEO), info=INFO, start=0, end=4, title=TITLES[2], words=say("People are drawn to you."), fmt=d, captions=True, show_title=True, out_path=out, workdir=W, name=f"{d}_long", crop_keys=slide)
+    return cv2.imread(str(out))
+
+
+with ThreadPoolExecutor(2) as pool:
+    for d, job in {d: pool.submit(slide_and_title, d) for d in ALL if d not in FULL}.items():
+        try:
+            im = job.result()
+            ok(f"{d}: a slide shown whole and a long title", im is not None and im.mean() > 5)
+        except Exception as exc:
+            ok(f"{d}: a slide shown whole and a long title", False, str(exc)[-300:])
 
 print("== the topic in the letters")
 for t in ("Sleep wins", "The most powerful person in any room", "How stepping back makes other people want to come to you today", "I", "A very long title that goes on and on and on until nobody can remember how it started or why"):
