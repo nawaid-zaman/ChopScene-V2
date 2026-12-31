@@ -27,7 +27,7 @@ So you sit down to cut it into shorts. You listen to it all again and note the t
 
 **The problem:** to find the good parts, somebody has to sit through the whole hour.
 
-**With ChopScene, you don't.** Your computer listens and writes down every word. The AI reads the text, picks the moments that make sense on their own and gives each one a title.
+**With ChopScene, you don't.** Your computer listens and writes down every word. ChopScene reads the text, picks the moments that make sense on their own and gives each one a title.
 
 <img src="docs/images/how-it-works.svg" width="100%" alt="Paste a YouTube link or add your own video, and get finished clips">
 
@@ -71,7 +71,7 @@ Not sure which one suits you? The Edit panel shows **your own clip** in each des
 
 **The problem:** the clip is finished, and now you are staring at an empty text field.
 
-**Click Write post text.** The AI writes a caption and hashtags that fit the clip. Change what you like, click **Copy** and post.
+**Click Write post text.** ChopScene writes a caption and hashtags that fit the clip. Change what you like, click **Copy** and post.
 
 <img src="docs/images/post-text.svg" width="100%" alt="ChopScene writes a caption and hashtags for a clip, ready to copy">
 

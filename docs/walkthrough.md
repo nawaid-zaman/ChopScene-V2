@@ -51,7 +51,7 @@ Designs marked "Takes longer" cut the speaker out of every picture, so they need
 | Option | What it does |
 |---|---|
 | **Clip length** | Short (20 to 60 s), Standard (30 to 120 s), Long (1 to 3 min) or Story (1 to 5 min) |
-| **What kind of video is it?** | Podcast, lecture, tutorial and so on, plus a note of your own. Both help the AI choose better. |
+| **What kind of video is it?** | Podcast, lecture, tutorial and so on, plus a note of your own. Both help ChopScene choose better. |
 | **AI that picks the moments** | DeepSeek, ChatGPT or the local AI |
 | **Transcription quality** | How carefully ChopScene listens. **Small** is a good start. Bigger is more accurate but slower. |
 | **Language** | English, or Auto-detect for other languages |
@@ -82,7 +82,7 @@ Click **Edit** under a clip.
 
 | Part | What you can do |
 |---|---|
-| **Title** | Change it, let the AI write a new one, or hide it |
+| **Title** | Change it, let ChopScene write a new one, or hide it |
 | **Captions** | Switch them off, or click **Re-subtitle** to write them again with a more accurate model |
 | **Trim** | Move the start or the end |
 | **Design** | Give this clip another look. The pictures show your own clip in each design. |
@@ -101,7 +101,7 @@ Under **Download** you get the finished clip, the raw cut without a design, or t
 
 ## Tips for better clips
 
-- **Tell the AI what the video is about.** One sentence in the note is enough.
+- **Tell ChopScene what the video is about.** One sentence in the note is enough.
 - **Try another clip length** if the clips feel cut off or too long.
 - **Use a good source.** 1080p gives sharper clips than 360p.
 - **Names spelled wrong in the captions?** Click **Re-subtitle** and choose a bigger model.
