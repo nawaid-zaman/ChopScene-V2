@@ -52,6 +52,9 @@ def make(fmt, name, *, words=None, title="The most powerful person in any room",
 
 print("== the list")
 ids = [f["id"] for f in render.FORMATS]
+best = sorted((f for f in render.FORMATS if f["featured"]), key=lambda f: f["featured"])
+ok("nine featured designs, in the order of the list, the standard design first, each also in its own group",
+   [f["id"] for f in best] == render.presets.FEATURED and len(best) == 9 and best[0]["id"] == "creator" and all(f["group"] != "Featured" for f in render.FORMATS))
 ok("every design has a builder, a group, a tagline and its own id", len(ids) == len(set(ids)) and all(f["id"] in render.BUILDERS and f["group"] and f["tagline"] for f in render.FORMATS), ids)
 ok("every preset design has a picture for the picker", all((ROOT / "web" / "designs" / f"{i}.webp").exists() for i in ALL))
 ok("Creator Pop stays first", ids[0] == "creator")
@@ -149,8 +152,22 @@ with ThreadPoolExecutor(2) as pool:
             continue
         ok(f"{d}: the words are there", sum(m > .0008 for m in middle) >= 5, middle)
         ok(f"{d}: nothing runs off the screen", d in WHOLE or sum(e > .004 for e in edges) <= 1, edges)
-        used = set(re.findall(r"\\fn([^\\}]+)", (W / f"{d}_hard.ass").read_text(encoding="utf-8")))
+        letters = "".join(x.read_text(encoding="utf-8") for x in (W / f"{d}_hard.ass", W / f"{d}_hard_mask.ass") if x.exists())       # in front of and behind the speaker
+        used = set(re.findall(r"\\fn([^\\}]+)", letters))
         ok(f"{d}: it uses ChopScene's own fonts", used and used <= {P.Face(x).family for x in P.FONTS.glob("*.ttf")}, used)
+
+print("== the word collage and words on slides")
+C = P.presets_cutout
+talk = [{"w": x, "s": i * .3, "e": i * .3 + .25} for i, x in enumerate("Do you feel small next to a very powerful person? I know this well because I meet them often. Kissinger -like people, for example, are strategizing all day.".split())]
+cs = C.sheets(talk, 1.3)
+ok("collage: no word is lost", " ".join(w["w"] for c in cs for w in c["words"]).replace("Kissinger-like", "Kissinger -like").split() == [x["w"].rstrip(".,") for x in talk], cs)
+ok("collage: a question and its answer are never mixed", not any(w["end"] == "?" for c in cs for w in c["words"][:-1]))
+B, T = P.face("Anton-Regular"), P.face("PlayfairDisplay-SemiBoldItalic")
+for name, ws in {"a sentence": cs[0]["words"], "one word": [{"w": "Yes", "s": 0, "e": 1}], "a very long word": [{"w": "W" * 40, "s": 0, "e": 1}], "only small words": [{"w": x, "s": 0, "e": 1} for x in ("it", "is", "a")]}.items():
+    spots, high = C.collage(ws, B, T, 1110, 500)
+    ok(f"collage, {name}: every word is there and it fits", len(spots) == len(ws) and 0 < high <= 501 and all(abs(x) <= 556 and 0 < foot <= high + 1 for _, _, x, foot, _, _ in spots), (high, [s[2:4] for s in spots]))
+runs, on = C.on_slides(talk, {"whole": [(3.0, 4.0, 0, .3)]})
+ok("words on a slide are kept apart from the others", len(runs) == 2 and len(on) == 1 and sum(map(len, runs)) + len(on[0][1]) == len(talk) and all(2.85 <= w["s"] <= 4.3 for w in on[0][1]))
 
 print("== cutting out the speaker")
 w, h = 288, 512

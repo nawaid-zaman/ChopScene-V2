@@ -21,7 +21,7 @@ import numpy as np  # noqa: E402
 from app import render  # noqa: E402
 
 AT = {"wordpile": 2.6, "typestack": 2.6, "quietluxe": 2.6, "monoserif": 2.6, "redword": 2.6, "spreadwords": 2.6, "stickerpop": 2.6, "tinytype": 2.6, "curvedwords": 2.6, "liquidchrome": 2.6, "glitchcut": 2.6, "blackoutword": 1.65,
-      "emojibeat": 1.2, "chalkoutline": 2.6, "holographic": 2.6, "infront": 2.6, "behindspeaker": 1.7, "popcutout": 1.75, "neonoutline": 1.9, "ghostwords": 2.6, "freezepaint": 2.6}                      # the moment to show, when 1.5 seconds into the clip is not the best one
+      "emojibeat": 1.2, "chalkoutline": 2.6, "holographic": 2.6, "infront": 2.6, "behindspeaker": 2.6, "popcutout": 1.75, "neonoutline": 1.9, "ghostwords": 2.6, "freezepaint": 2.6}                      # the moment to show, when 1.5 seconds into the clip is not the best one
 SAID = [("Your", .1), ("words", .5), ("light", .9), ("up", 1.2), ("right", 1.45), ("here", 2.0)]
 
 
@@ -59,7 +59,7 @@ def known_shape(inputs, crop, dur, out, *, w, h, **_) -> dict:
     """The mask for the designs that cut the speaker out. The model looks for real people; here the shape is known."""
     head = crop.partition(",scale=")[0]
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-r", "30", "-t", f"{dur}", "-i", str(work / "shape.png"), "-vf", f"{head},scale={w}:{h}:flags=area,format=gray", "-c:v", "ffv1", str(out)], check=True)
-    return {"path": str(out), "light": 110.0}
+    return {"path": str(out), "light": 110.0, "heads": [225 / 1080] * 120}                     # where the drawn head begins
 
 
 def main() -> None:
