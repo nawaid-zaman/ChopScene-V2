@@ -37,8 +37,14 @@ tested with; only yt-dlp may update itself forward, because video sites change o
 | Aurora | Moving gradient backdrop, framed video, pill captions |
 | Signature | Square frame on a dark canvas, logo + title above, captions below (the v1 look) |
 
-Designs are defined in `app/render.py` (`FORMATS` and the `_signature`, `_fullbleed`... builders),
-so adding another is one function.
+These six are the group Classic. The other 73 are in the groups Captions, With title, Two videos, Wow and Framed. `FEATURED` in `app/presets.py`
+lists the nine that are shown first; each of them is in its own group as well.
+
+The six are defined in `app/render.py` (`FORMATS` and the `_signature`, `_fullbleed`... builders), the others in `app/presets*.py`.
+Adding another is one entry and one function. `tools/make_design_pictures.py` draws its small picture for the picker.
+
+Six designs cut the speaker out of the picture (In Front, Word Collage, Pop Cutout, Neon Outline, Ghost Words, Freeze and Paint). `app/cutout.py`
+does that with MODNet, on this computer. They take about three to six times as long as Creator Pop.
 
 ## Framing and following the speaker
 
@@ -172,12 +178,16 @@ app/post.py        rules for the post text (caption and hashtags)
 app/download.py    yt-dlp link lookup and download
 app/transcribe.py  Whisper
 app/brand.py       the user's logo and trailing video
-app/render.py      designs, ASS captions, ffmpeg graphs, the moving crop window
+app/render.py      the six classic designs, ASS captions, ffmpeg graphs, the moving crop window
+app/presets*.py    the other designs and the list of the featured ones
+app/cutout.py      cuts the speaker out for the designs that need it
 app/tracking.py    camera cuts, face detection, who is speaking, crop keyframes
 app/upscale.py     optional AI upscaler (Upscayl): download, speed test, enlarging a clip
 tests/             run_tests.py runs every check on isolated servers
-tools/             compare_trackers.py (face engines side by side)
-models/            face models used by tracking
+tools/             compare_trackers.py (face engines side by side), make_design_pictures.py and make_design_frames.py (pictures of the designs)
+models/            face models used by tracking, and the model that cuts the speaker out
+fonts/             the fonts of the designs
+frames/, loops/    drawn frames and moving backgrounds of the designs
 bin/upscayl/       the optional AI upscaler, created when you download it in Settings
 web/               index.html, styles.css, app.js (no build step)
 assets/            outro.mp4 (the default trailing video)
@@ -188,7 +198,7 @@ data/              projects and rendered clips (created at runtime)
 
 ```
 ChopSceneEnv\Scripts\python.exe tests\run_tests.py            everything
-ChopSceneEnv\Scripts\python.exe tests\run_tests.py fixes      one suite (fixes, sync, settings, projects, framing, slides, quality, upscale, types, extras)
+ChopSceneEnv\Scripts\python.exe tests\run_tests.py fixes      one suite (presets, fixes, sync, settings, projects, framing, slides, quality, upscale, types, extras)
 ```
 
 They use a stand-in for the AI (`CHOPSCENE_MOCK_LLM=1`, no cost) and their own data folder, so your projects are never touched.
