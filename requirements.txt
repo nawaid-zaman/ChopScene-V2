@@ -1,4 +1,4 @@
-# The versions ChopScene was tested with (Python 3.14; they need Python 3.12 or newer).
+# The versions ChopScene was tested with (Python 3.14; 3.12 and 3.13 also work, 3.15 not yet).
 fastapi==0.168.4
 uvicorn[standard]==0.58.0
 python-multipart==0.0.37

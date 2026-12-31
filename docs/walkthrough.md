@@ -6,7 +6,7 @@ From a long video to finished clips. Each step shows what you see on the screen.
 
 ## 1. Start ChopScene
 
-Double-click `run.bat` in the ChopScene folder. The first time it sets itself up, which takes a few minutes. After that it opens the page `http://localhost:8765` in your browser.
+Double-click `run.bat` in the ChopScene folder. The first time it sets itself up, which takes about 10 minutes. After that it opens the page `http://localhost:8765` in your browser.
 
 A black window stays open while ChopScene runs. Close it when you want to stop ChopScene.
 
@@ -113,7 +113,8 @@ Under **Download** you get the finished clip, the raw cut without a design, or t
 
 | What you see | What to do |
 |---|---|
-| "Python 3.12 or newer is required" | Install [Python](https://www.python.org/downloads/) and tick **Add python.exe to PATH**. Then start `run.bat` again. |
+| "ChopScene needs Python 3.14" | Run `winget install Python.Python.3.14` in a terminal, then start `run.bat` again. A newer Python can stay installed: ChopScene finds the right one. |
+| "The setup did not finish" | Check the internet connection, then start `run.bat` again. It begins anew. |
 | "ffmpeg was not found" | Run `winget install Gyan.FFmpeg` in a terminal, then start ChopScene again. |
 | "No key yet" | Add a key in Settings, or choose **Local (Ollama)**. |
 | The project stopped because of the key or an empty balance | Correct it with the AI company or in Settings, then click **Retry**. ChopScene carries on where it stopped. |

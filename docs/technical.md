@@ -9,7 +9,8 @@ ChopScene v2 is a FastAPI back end with a custom web front end (no build step). 
 Double-click `run.bat` (or run it from a terminal). It creates the virtual environment on
 the first run, starts the server and opens http://localhost:8765.
 
-Needs Python 3.12+ and ffmpeg (`winget install Gyan.FFmpeg`). The package versions in `requirements.txt` are the ones it was
+Needs Python 3.12, 3.13 or 3.14 (`winget install Python.Python.3.14`; onnxruntime has no Windows package for 3.15 yet) and
+ffmpeg (`winget install Gyan.FFmpeg`). `run.bat` finds a fitting Python by itself and starts over when a setup was cut short. The package versions in `requirements.txt` are the ones it was
 tested with; only yt-dlp may update itself forward, because video sites change often.
 
 ## How it works

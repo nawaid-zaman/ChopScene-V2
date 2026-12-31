@@ -6,7 +6,7 @@
 
 <p align="center">
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-F5A623?style=flat-square&labelColor=17171A" alt="Windows 10 and 11">
-<img src="https://img.shields.io/badge/Python-3.12%2B-F5A623?style=flat-square&labelColor=17171A" alt="Python 3.12 or newer">
+<img src="https://img.shields.io/badge/Python-3.12%20to%203.14-F5A623?style=flat-square&labelColor=17171A" alt="Python 3.12 to 3.14">
 <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-F5A623?style=flat-square&labelColor=17171A" alt="MIT licence"></a>
 <img src="https://img.shields.io/badge/AI-DeepSeek%20%7C%20ChatGPT%20%7C%20Ollama-F5A623?style=flat-square&labelColor=17171A" alt="Works with DeepSeek, ChatGPT or Ollama">
 </p>
@@ -158,7 +158,8 @@ Only use videos you have the right to use.
 
 | What you see | What to do |
 |---|---|
-| "Python 3.12 or newer is required" | Install [Python](https://www.python.org/downloads/) and tick **Add python.exe to PATH**. Then start `run.bat` again. |
+| "ChopScene needs Python 3.14" | Run `winget install Python.Python.3.14` in a terminal, then start `run.bat` again. A newer Python can stay installed: ChopScene finds the right one. |
+| "The setup did not finish" | Check the internet connection, then start `run.bat` again. It begins anew. |
 | "ffmpeg was not found" | Run `winget install Gyan.FFmpeg` in a terminal, then start ChopScene again. |
 | "No key yet" | Add a key in Settings, or choose **Local (Ollama)**. |
 | The project stopped because of the key or an empty balance | Correct it, then click **Retry**. ChopScene carries on where it stopped. |
@@ -179,11 +180,15 @@ A FastAPI back end and a plain web page without a build step. Whisper listens, f
 <a id="install"></a>
 <h3><img src="docs/images/title-install.svg" width="100%" alt="Install"></h3>
 
-**You need:** Windows, [Python](https://www.python.org/downloads/) 3.12 or newer, ffmpeg, and an AI: a DeepSeek or ChatGPT key, or the free local AI [Ollama](https://ollama.com).
+**You need:** Windows, Python 3.14 (3.13 and 3.12 also work, 3.15 does not yet), ffmpeg, and an AI: a DeepSeek or ChatGPT key, or the free local AI [Ollama](https://ollama.com).
 
 <img src="docs/images/install.svg" width="100%" alt="Installing ChopScene v2 in three steps">
 
-**1. Install Python and ffmpeg.** Get [Python](https://www.python.org/downloads/) 3.12 or newer and tick **Add python.exe to PATH**. Then open a terminal and run:
+**1. Install Python and ffmpeg.** Open a terminal (press the Windows key and type `terminal`) and run these two, one after the other:
+
+```
+winget install Python.Python.3.14
+```
 
 ```
 winget install Gyan.FFmpeg
@@ -191,7 +196,7 @@ winget install Gyan.FFmpeg
 
 **2. Download ChopScene.** On this page click **Code**, then **Download ZIP**, and unpack it.
 
-**3. Double-click `run.bat`.** The first start sets everything up and takes a few minutes. Then the page opens in your browser.
+**3. Double-click `run.bat`.** The first start sets everything up and takes about 10 minutes. Then the page opens in your browser.
 
 Next: **[the walkthrough](docs/walkthrough.md)**.
 
