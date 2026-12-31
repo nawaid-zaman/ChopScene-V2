@@ -29,7 +29,7 @@ So you sit down to cut it into shorts. You listen to it all again and note the t
 
 **With ChopScene, you don't.** Your computer listens and writes down every word. The AI reads the text, picks the moments that make sense on their own and gives each one a title.
 
-<img src="docs/images/how-it-works.svg" width="100%" alt="The steps from a long video to finished clips">
+<img src="docs/images/how-it-works.svg" width="100%" alt="Paste a YouTube link or add your own video, and get finished clips">
 
 <a id="a-wide-video-does-not-fit-a-phone"></a>
 <h3><img src="docs/images/title-a-wide-video-does-not-fit-a-phone.svg" width="100%" alt="A wide video does not fit a phone"></h3>
@@ -125,7 +125,7 @@ Not sure which one suits you? The Edit panel shows **your own clip** in each des
 
 1. **Start** ChopScene with `run.bat`.
 2. **Choose the AI.** Paste your key in Settings, or use the free local AI.
-3. **Add a video** or paste a YouTube link.
+3. **Paste a YouTube link** or add your own video.
 4. **Choose a design** and a clip length, then click **Create clips**.
 5. **Watch your clips appear.**
 6. Click **Edit** to trim a clip, change its title or design, or write the post text.
